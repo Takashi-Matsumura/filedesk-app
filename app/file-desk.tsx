@@ -592,19 +592,6 @@ export function FileDesk() {
                 fill(t);
               }}
             />
-            {!busy && state.job.messages.length > 0 && (
-              <button
-                id="more"
-                type="button"
-                className={`${sub} mt-4`}
-                onClick={() => {
-                  show();
-                  area.current?.focus({ preventScroll: true });
-                }}
-              >
-                続けて依頼する
-              </button>
-            )}
           </section>
         </main>
       )}
