@@ -1,7 +1,8 @@
+import { returnable } from "@/lib/kinds";
 import { deskState, type AiInfo } from "@/lib/server/backend";
-import { labelNote, received, returnable } from "@/lib/server/files";
+import { labelNote } from "@/lib/server/files";
 import { json, own } from "@/lib/server/handler";
-import { IDLE } from "@/lib/server/sessions";
+import { IDLE, received } from "@/lib/server/sessions";
 
 /** 作業環境から返るものは信用せず、形と長さをそろえる */
 function aiInfo(a?: AiInfo): AiInfo | null {

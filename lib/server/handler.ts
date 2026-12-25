@@ -46,6 +46,7 @@ export const own = (f: (session: Session, request: Request) => Promise<Response>
   run(request, () => {
     const s = findSession(request.headers.get("cookie"));
     if (!s) throw new Fail(401, "作業が始まっていないか、時間が過ぎて終わりました");
+    s.seen = Date.now();
     if (touch) s.last = Date.now();
     return f(s, request);
   });

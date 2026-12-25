@@ -1,4 +1,4 @@
-import { ACCEPT, extension } from "../kinds";
+import { ACCEPT, extension, returnable } from "../kinds";
 import { desk } from "./backend";
 import { Fail } from "./fail";
 import { encodeName } from "./handler";
@@ -6,9 +6,6 @@ import { labelKey, labelText, readLabels, type Labels } from "./labels";
 import type { Session } from "./sessions";
 
 const OFFICE = new Set(["xlsx", "xlsm", "docx", "pptx"]);
-const RETURN = new Set([...ACCEPT, "png", "md"]);
-
-export const returnable = (n: string) => RETURN.has(extension(n));
 
 export function checkName(name: string) {
   const n = name.normalize("NFC");
@@ -47,9 +44,6 @@ export async function remove(s: Session, name: string) {
   s.picks.delete(name);
   s.got.delete(name);
 }
-
-/** 結果を受け取ったあとで変わっていないか */
-export const received = (s: Session, name: string, age: number) => (s.got.get(name) ?? 0) > Date.now() - age * 1000;
 
 /** このファイルに付いているべきラベルと、そのラベルを持つ元のファイル。決められないときは、利用者に選んでもらう */
 function expected(s: Session, name: string): { labels: Labels; source?: string } {

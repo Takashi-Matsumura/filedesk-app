@@ -6,3 +6,7 @@ export const extension = (n: string) => (n.includes(".") ? n.split(".").pop()!.t
 export const drawable = (n: string) => ["xlsx", "xlsm", "xls", "docx", "doc", "pptx", "pdf"].includes(extension(n));
 /** 中身を見られるファイル（画像は受け取って確かめる） */
 export const previewable = (n: string) => [...ACCEPT, "md"].includes(extension(n));
+
+const RETURN = new Set([...ACCEPT, "png", "md"]);
+/** 利用者が受け取れるファイル */
+export const returnable = (n: string) => RETURN.has(extension(n));
