@@ -10,6 +10,9 @@ import { plainText } from "./plain-text";
 import { PreviewDialog } from "./preview-dialog";
 import { IconButton, main, sub, Tip } from "./ui";
 
+/** 自動で終わるまでの残りがこの秒数になったら、目立つ案内を出す */
+const SOON = 600;
+
 type Question = { text: string; choices: { label: string; run: () => Promise<void> }[] };
 
 export function FileDesk() {
@@ -24,6 +27,14 @@ export function FileDesk() {
   const [preview, setPreview] = useState("");
   const [over, setOver] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
+  const place = useRef<HTMLHeadingElement>(null);
+  /** 依頼の欄、進み具合、いちばん新しい答えは続けて並んでいるので、ここを上に合わせればまとめて見える */
+  const show = () => place.current?.scrollIntoView({ block: "start" });
+  /** 依頼した回数。画面に依頼が出たあとで、その場所へ移る */
+  const [asked, setAsked] = useState(0);
+  useEffect(() => {
+    if (asked) show();
+  }, [asked]);
   /** 例から入れたままの文章。書き換えていなければ、別の例と入れ替える */
   const filled = useRef("");
 
@@ -100,22 +111,53 @@ export function FileDesk() {
     }
   }
 
-  /** 渡せないものがあっても、残りは渡す。理由はまとめて出す */
-  async function send(files: File[]) {
+  /** 渡せないものがあっても、残りは渡す。理由はまとめて出す。同じ名前のものは、差し替えるかを確かめる */
+  async function send(files: File[], replace = false) {
     const bad: string[] = [];
+    const same = replace ? [] : files.filter((f) => state?.files.some((x) => x.name === f.name.normalize("NFC")));
+    files = files.filter((f) => !same.includes(f));
     for (const [i, f] of files.entries()) {
       setSending(`${f.name} を渡しています…（${i + 1} / ${files.length}）`);
       try {
         if (!ACCEPT.includes(extension(f.name))) throw new Error("この種類は渡せません");
         if (f.size > MAX_FILE) throw new Error("大きすぎます（20MB まで）");
-        await api("PUT", `files/${encodeURIComponent(f.name)}`, f);
+        await api("PUT", `files/${encodeURIComponent(f.name)}${replace ? "?replace=1" : ""}`, f);
       } catch (e) {
         bad.push(`${f.name}: ${message(e)}`);
       }
     }
     setSending("");
     await refresh();
+    if (same.length)
+      setQuestion({
+        text: `同じ名前のファイルがあります。新しいものに差し替えますか？ いまの中身は消えます。\n${same.map((f) => `・${f.name}`).join("\n")}`,
+        choices: [{ label: "差し替える", run: () => send(same, true) }],
+      });
     if (bad.length) throw new Error(bad.join("\n"));
+  }
+
+  /** 1つだけ差し替える。違う名前のファイルを選んでも、一覧の名前のまま中身を入れ替える */
+  function swap(row: FileRow, file: File) {
+    if (extension(file.name) !== extension(row.name)) return setError(`「${row.name}」と同じ種類（.${extension(row.name)}）のファイルを選んでください`);
+    setQuestion({
+      text: `「${row.name}」の中身を、選んだ「${file.name}」に差し替えます。${row.status === "変更" ? "AI が直した内容も消えます。" : ""}`,
+      choices: [{ label: "差し替える", run: () => send([new File([file], row.name)], true) }],
+    });
+  }
+
+  function askDelete(row: FileRow) {
+    setQuestion({
+      text: `「${row.name}」を消します。元に戻せません。${waiting.includes(row) ? "この結果は、まだ受け取っていません。" : ""}`,
+      choices: [
+        {
+          label: "消す",
+          run: async () => {
+            await api("DELETE", `files/${encodeURIComponent(row.name)}`);
+            await refresh();
+          },
+        },
+      ],
+    });
   }
 
   /** 例を入力欄に入れ、最初に書き換えるところを選んだ状態にする。利用者が書いた文章は消さず、後ろに足す */
@@ -137,7 +179,7 @@ export function FileDesk() {
   /** 作業環境を消して、新しく作る。会話もファイルも残らないので、先に確かめる */
   function askRestart() {
     setQuestion({
-      text: "ファイルと会話をすべて消し、新しい作業環境で始めます。結果は受け取りましたか？",
+      text: `ファイルと会話をすべて消し、新しい作業環境で始めます。\n${lost || "元に戻せません。"}`,
       choices: [
         {
           label: "消してやり直す",
@@ -157,6 +199,10 @@ export function FileDesk() {
   }
 
   const busy = state?.job.state === "busy";
+  /** 作られた・変わったのに、まだ受け取っていないファイル */
+  const waiting = state?.files.filter((f) => f.ok && f.status !== "元のまま" && !f.got) ?? [];
+  const lost = waiting.length ? `まだ受け取っていない結果があります: ${waiting.map((f) => f.name).join("、")}` : "";
+  const soon = !!state && !busy && state.left <= SOON;
   const locked = working || busy || !state?.ready;
   const notice = useNotice(state ? busy : undefined, state?.job.messages.at(-1)?.who === "system");
 
@@ -174,7 +220,7 @@ export function FileDesk() {
   }, []);
 
   return (
-    <div className="mx-auto max-w-4xl px-5 pb-28 leading-7 text-neutral-800">
+    <div className={`mx-auto max-w-4xl px-5 leading-7 text-neutral-800 ${soon ? "pb-60" : "pb-28"}`}>
       <header className="mb-5 flex flex-wrap items-center gap-2 border-b-2 border-brand py-4">
         <h1 className="flex-1 text-xl font-bold">
           ファイルデスク <small className="font-normal text-neutral-500">試作</small>
@@ -190,7 +236,7 @@ export function FileDesk() {
               disabled={working}
               onClick={() =>
                 setQuestion({
-                  text: "ファイルと会話をすべて消します。結果は受け取りましたか？",
+                  text: `ファイルと会話をすべて消します。\n${lost || "元に戻せません。"}`,
                   choices: [
                     {
                       label: "消して終了する",
@@ -283,103 +329,182 @@ export function FileDesk() {
               {state.files.map((f) => (
                 <tr key={f.name} className="border-b border-neutral-200">
                   <td className="py-2 break-all">{f.name}</td>
-                  <td className={`px-2 whitespace-nowrap ${f.status === "元のまま" ? "" : "font-bold text-brand"}`}>{f.status}</td>
-                  <td className="px-2">{f.label && `ラベル: ${f.label}`}</td>
-                  <td className="px-2 text-right whitespace-nowrap">{Math.ceil(f.size / 1024)} KB</td>
+                  <td className={`px-2 whitespace-nowrap ${f.status === "元のまま" ? "" : "font-bold text-brand"}`}>
+                    {f.status}
+                    {f.status !== "元のまま" && f.got && <span className="block text-xs leading-4 font-normal text-neutral-600">受け取り済み</span>}
+                  </td>
+                  <td className="px-2 text-sm sm:text-base">{f.label && `ラベル: ${f.label}`}</td>
+                  <td className="hidden px-2 text-right sm:table-cell whitespace-nowrap">{Math.ceil(f.size / 1024)} KB</td>
                   <td className="py-1.5 text-right whitespace-nowrap">
                     <IconButton icon="eye" label="中身を見る" about={f.name} disabled={!state.ready || !f.ok || !previewable(f.name)} onClick={() => setPreview(f.name)} />
                     <IconButton icon="download" label="受け取る" about={f.name} disabled={locked || !f.ok} onClick={() => act(() => receive(f.name))} />
+                    <IconButton
+                      icon="swap"
+                      label={f.status === "新規" ? "差し替えられるのは、渡したファイルだけです" : "別のファイルに差し替える"}
+                      about={f.name}
+                      disabled={locked || f.status === "新規"}
+                      onClick={() => {
+                        const input = document.createElement("input");
+                        input.type = "file";
+                        input.accept = `.${extension(f.name)}`;
+                        input.onchange = () => input.files?.[0] && swap(f, input.files[0]);
+                        input.click();
+                      }}
+                    />
+                    <IconButton icon="trash" label="このファイルを消す" about={f.name} disabled={locked} onClick={() => askDelete(f)} />
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
 
-          <h2 className="mt-7 mb-2 text-lg font-bold">2. 依頼</h2>
-          <div id="examples" className="mb-2 flex flex-wrap items-center gap-2 text-sm">
-            <span className="text-neutral-600">例から書く:</span>
-            {EXAMPLES.map((x) => (
-              <button key={x.label} type="button" title={x.text.replace("{file}", "ファイル")} onClick={() => fillExample(x.text)} className="rounded-full border border-neutral-300 px-3 py-0.5 hover:border-brand hover:bg-brand-soft hover:text-brand">
-                {x.label}
-              </button>
-            ))}
-          </div>
-          <textarea
-            id="text"
-            ref={area}
-            aria-label="依頼"
-            rows={3}
-            maxLength={8000}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="例: 状態が「未」の行だけを抜き出して、新しいファイルを作ってください"
-            className="mb-2 w-full rounded-md border border-neutral-400 p-2"
-          />
-          <button
-            id="ask"
-            className={main}
-            disabled={locked || !text.trim()}
-            onClick={() =>
-              act(async () => {
-                await post("ask", { text: text.trim() });
-                setText("");
-                await refresh();
-              })
-            }
-          >
-            依頼する
-          </button>
-          {busy && (
-            <IconButton
-              id="stop"
-              icon="stop"
-              label="作業を中断する"
-              align="left"
-              danger
-              className="ml-2"
-              disabled={working}
+          {/* 答えが短くても、依頼の欄を画面の上まで動かせる高さにする */}
+          <section className={state.job.messages.length ? "min-h-[calc(100dvh-7rem)]" : ""}>
+            <h2 ref={place} id="request" className="mt-7 mb-2 scroll-mt-3 text-lg font-bold">
+              2. 依頼
+            </h2>
+            <div id="examples" className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+              <span className="text-neutral-600">例から書く:</span>
+              {EXAMPLES.map((x) => (
+                <button
+                  key={x.label}
+                  type="button"
+                  title={x.text.replace("{file}", "ファイル")}
+                  onClick={() => fillExample(x.text)}
+                  className="rounded-full border border-neutral-300 px-3 py-0.5 hover:border-brand hover:bg-brand-soft hover:text-brand"
+                >
+                  {x.label}
+                </button>
+              ))}
+            </div>
+            <textarea
+              id="text"
+              ref={area}
+              aria-label="依頼"
+              rows={3}
+              maxLength={8000}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder="例: 状態が「未」の行だけを抜き出して、新しいファイルを作ってください"
+              className="mb-2 w-full rounded-md border border-neutral-400 p-2"
+            />
+            <button
+              id="ask"
+              className={main}
+              disabled={locked || !text.trim()}
               onClick={() =>
                 act(async () => {
-                  await post("stop");
+                  await post("ask", { text: text.trim() });
+                  setText("");
                   await refresh();
+                  setAsked((n) => n + 1);
                 })
               }
-            />
-          )}
-          <span id="blank" role="status" className="ml-3 text-sm text-amber-800">
-            {BLANK.test(text) && "〔 〕の中を、ファイルに合わせて書き換えてください"}
-          </span>
-          <div className="mt-4 mb-1 flex min-h-7 flex-wrap items-center gap-x-2">
-            {(busy || !state.ready) && (
-              <span aria-hidden className="size-5 shrink-0 animate-spin rounded-full border-3 border-brand/25 border-t-brand motion-reduce:animate-pulse" />
+            >
+              依頼する
+            </button>
+            {busy && (
+              <IconButton
+                id="stop"
+                icon="stop"
+                label="作業を中断する"
+                align="left"
+                danger
+                className="ml-2"
+                disabled={working}
+                onClick={() =>
+                  act(async () => {
+                    await post("stop");
+                    await refresh();
+                  })
+                }
+              />
             )}
-            <p id="doing" role="status" className="font-bold text-brand">
-              {busy ? `${state.job.doing}…（${state.job.steps}回目の操作）` : state.ready ? "" : "準備しています…"}
-            </p>
-            {/* 何度も変わるので、読み上げの対象（role="status"）には入れない */}
-            {busy && state.job.elapsed !== undefined && state.job.quiet !== undefined && (
-              <span id="times" tabIndex={0} aria-describedby="times-tip" className="group relative cursor-help text-sm text-neutral-600 tabular-nums">
-                {duration(state.job.elapsed)} / {duration(state.job.quiet)}
-                <Tip id="times-tip" align="left">
-                  左: 依頼してからの経過時間
-                  <br />
-                  右: AI が最後に反応してからの時間
-                </Tip>
-              </span>
+            <span id="blank" role="status" className="ml-3 text-sm text-amber-800">
+              {BLANK.test(text) && "〔 〕の中を、ファイルに合わせて書き換えてください"}
+            </span>
+            <div className="mt-4 mb-1 flex min-h-7 flex-wrap items-center gap-x-2">
+              {(busy || !state.ready) && <span aria-hidden className="size-5 shrink-0 animate-spin rounded-full border-3 border-brand/25 border-t-brand motion-reduce:animate-pulse" />}
+              <p id="doing" role="status" className="font-bold text-brand">
+                {busy ? `${state.job.doing}…（${state.job.steps}回目の操作）` : state.ready ? "" : "準備しています…"}
+              </p>
+              {/* 何度も変わるので、読み上げの対象（role="status"）には入れない */}
+              {busy && state.job.elapsed !== undefined && state.job.quiet !== undefined && (
+                <span id="times" tabIndex={0} aria-describedby="times-tip" className="group relative cursor-help text-sm text-neutral-600 tabular-nums">
+                  {duration(state.job.elapsed)} / {duration(state.job.quiet)}
+                  <Tip id="times-tip" align="left">
+                    左: 依頼してからの経過時間
+                    <br />
+                    右: AI が最後に反応してからの時間
+                  </Tip>
+                </span>
+              )}
+              {busy && notice.can && (
+                <IconButton
+                  id="bell"
+                  icon={notice.on ? "bell" : "bellOff"}
+                  label={notice.on ? "終わったら知らせます（押すとやめる）" : "終わったら知らせる"}
+                  aria-pressed={notice.on}
+                  align="left"
+                  onClick={() => act(notice.toggle)}
+                />
+              )}
+            </div>
+            <Log messages={state.job.messages} busy={busy} files={state.files} locked={locked} onPreview={setPreview} onReceive={(name) => act(() => receive(name))} />
+            {!busy && state.job.messages.length > 0 && (
+              <button
+                id="more"
+                type="button"
+                className={`${sub} mt-4`}
+                onClick={() => {
+                  show();
+                  area.current?.focus({ preventScroll: true });
+                }}
+              >
+                続けて依頼する
+              </button>
             )}
-            {busy && notice.can && <IconButton id="bell" icon={notice.on ? "bell" : "bellOff"} label={notice.on ? "終わったら知らせます（押すとやめる）" : "終わったら知らせる"} aria-pressed={notice.on} align="left" onClick={() => act(notice.toggle)} />}
-          </div>
-          <Log messages={state.job.messages} busy={busy} files={state.files} locked={locked} onPreview={setPreview} onReceive={(name) => act(() => receive(name))} />
+          </section>
         </main>
       )}
 
       {state && (
         <footer className={`fixed inset-x-0 bottom-0 border-t text-sm ${state.ai ? "border-neutral-200 bg-white" : "border-amber-300 bg-amber-100"}`}>
-          <div className="mx-auto max-w-4xl px-5 py-2">
+          {soon && (
+            <div id="soon" className="border-b border-amber-300 bg-amber-100">
+              <div className="mx-auto flex max-w-4xl flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
+                <div className="flex-1 basis-64">
+                  {/* 残り時間は何度も変わるので、読み上げは最初の1文だけにする */}
+                  <strong role="alert">まもなく、ファイルと会話が自動で消えます</strong>（あと{Math.ceil(state.left / 60)}分）
+                  {lost && <p className="max-h-24 overflow-y-auto break-all">{lost}</p>}
+                </div>
+                <button
+                  className={main}
+                  disabled={working}
+                  onClick={() =>
+                    act(async () => {
+                      await post("stay");
+                      await refresh();
+                    })
+                  }
+                >
+                  続ける
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-x-4 px-5 py-2">
             {state.ai ? (
-              <AiStatus ai={state.ai} />
+              <>
+                <AiStatus ai={state.ai} />
+                {busy && (
+                  <button id="jump" type="button" onClick={show} className="font-bold text-brand underline tabular-nums">
+                    作業中{state.job.elapsed !== undefined && ` ${duration(state.job.elapsed)}`}（様子を見る）
+                  </button>
+                )}
+              </>
             ) : (
-              <div id="old" className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <div id="old" className="flex w-full flex-wrap items-center gap-x-3 gap-y-2">
                 <p className="flex-1">
                   <strong>生成 AI: 不明</strong>（古い作業環境を使っています）
                 </p>
@@ -563,7 +688,7 @@ function Ask({ question, onClose, onPick }: { question: Question; onClose: () =>
   useEffect(() => ref.current?.showModal(), []);
   return (
     <dialog ref={ref} onClose={onClose} className="m-auto max-w-lg rounded-lg border border-neutral-400 p-6 backdrop:bg-black/30">
-      <p className="mb-4">{question.text}</p>
+      <p className="mb-4 max-h-[50dvh] overflow-y-auto break-words whitespace-pre-line">{question.text}</p>
       <div className="flex flex-wrap gap-2">
         {question.choices.map((c) => (
           <button key={c.label} className={main} onClick={() => onPick(c.run)}>

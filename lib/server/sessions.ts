@@ -14,6 +14,12 @@ export type Session = {
   sources: Map<string, Labels>;
   /** 元のファイルのラベルが違うときに、利用者が選んだ「どのファイルに合わせるか」 */
   picks: Map<string, string>;
+  /** 依頼に使われた可能性がある、渡されたファイル */
+  used: Set<string>;
+  /** 依頼のあとで消されたファイルのラベル。結果に中身が残っているかもしれないので、消しても忘れない */
+  kept: Map<string, Labels>;
+  /** 結果を最後に受け取った時刻 */
+  got: Map<string, number>;
   last: number;
 };
 
@@ -31,7 +37,7 @@ export function findSession(header: string | null): Session | undefined {
 
 export async function startSession(): Promise<Session> {
   const w = await manager<Workspace>("POST", "/workspaces", { owner: `web-${randomBytes(6).toString("hex")}` });
-  const s: Session = { sid: randomBytes(32).toString("hex"), id: w.id, key: w.password, sources: new Map(), picks: new Map(), last: Date.now() };
+  const s: Session = { sid: randomBytes(32).toString("hex"), id: w.id, key: w.password, sources: new Map(), picks: new Map(), used: new Set(), kept: new Map(), got: new Map(), last: Date.now() };
   store.sessions.set(s.sid, s);
   return s;
 }

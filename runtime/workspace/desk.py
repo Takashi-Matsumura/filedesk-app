@@ -1,6 +1,6 @@
 """作業環境の窓口。Web アプリから使えるのはここにある操作だけで、OpenCode の API（端末や設定の操作を含む）は渡さない。
-  GET /state   PUT|GET /files/名前   GET /preview/名前   GET /pictures/名前   POST /ask {"text"}   POST /stop   POST /label {"name","source"}"""
-import base64, hashlib, hmac, http.client, http.server, json, os, re, signal, socketserver, stat, subprocess, threading, time, urllib.parse
+  GET /state   PUT|GET|DELETE /files/名前   PUT /replace/名前   GET /preview/名前   GET /pictures/名前   POST /ask {"text"}   POST /stop   POST /label {"name","source"}"""
+import base64, hashlib, hmac, http.client, http.server, json, os, re, signal, socketserver, stat, subprocess, tempfile, threading, time, urllib.parse
 W = "/work"; SOCK = "/run/api/api.sock"; KEY = os.environ["OPENCODE_PASSWORD"]; OC = ("127.0.0.1", 4096); MAX = 20 << 20; LIMIT = 2400   # LIMIT は、1回の依頼を打ち切るまでの秒数
 AUTH = {"Authorization": "Basic " + base64.b64encode(("opencode:" + KEY).encode()).decode()}
 NAME = re.compile(r"[^/\\\x00-\x1f\x7f.][^/\\\x00-\x1f\x7f]{0,120}"); L = threading.RLock()
@@ -14,6 +14,7 @@ def did(q):
     x = [XL[k] for k in dict.fromkeys(re.findall(r"(?:^|[;&|\n]\s*)xl\s+(\w+)", c)) if k in XL] if isinstance(c, str) else []
     return ("、".join(x) or DID.get(q.get("tool"), "作業")) + ("（失敗）" if st.get("status") == "error" else "")
 J = {"state": "idle", "steps": 0, "doing": "", "messages": []}; run = {"p": None, "sid": None, "stopped": False}
+TOLD = {}   # 前の依頼のあとで、利用者が消したり差し替えたりしたファイル。次の依頼で AI に知らせる
 # 使っている AI。name と model は設定、served は AI サーバーが実際に答えたモデル。state は checking / ok / other（設定と違うモデル） / down
 M = json.load(open("/opt/qwen/opencode/opencode.json"))["providers"]["local"]["models"]["qwen4"]; A = {"name": M["name"], "model": M["modelID"], "served": "", "state": "checking"}
 def watch():
@@ -45,7 +46,7 @@ def events():
         time.sleep(1)
 class Fail(Exception):
     def __init__(s, code, msg): super().__init__(msg); s.code = code
-def git(*a): return subprocess.run(["git", "-C", W, *a], capture_output=True, timeout=30)
+def git(*a): return subprocess.run(["git", "--literal-pathspecs", "-C", W, *a], capture_output=True, timeout=30)
 def api(m, path):
     c = http.client.HTTPConnection(*OC, timeout=5)
     try: c.request(m, path, headers=AUTH); r = c.getresponse(); r.read(); return r.status
@@ -58,7 +59,7 @@ def name(q):
 def files():
     old = set(git("ls-tree", "-z", "--name-only", "HEAD").stdout.decode(errors="replace").split("\0")); ch = set(git("diff", "-z", "--name-only", "HEAD").stdout.decode(errors="replace").split("\0")); o = []
     for e in sorted(os.scandir(W), key=lambda e: e.name):
-        if NAME.fullmatch(e.name) and e.is_file(follow_symlinks=False): o.append({"name": e.name, "size": e.stat(follow_symlinks=False).st_size, "status": "新規" if e.name not in old else "変更" if e.name in ch else "元のまま"})
+        if NAME.fullmatch(e.name) and e.is_file(follow_symlinks=False): z = e.stat(follow_symlinks=False); o.append({"name": e.name, "size": z.st_size, "age": max(0, time.time() - z.st_mtime), "status": "新規" if e.name not in old else "変更" if e.name in ch else "元のまま"})
     return o[:200]
 def read(n):
     try: fd = os.open(f"{W}/{n}", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -75,12 +76,23 @@ def marks():
         try: o[f["name"]] = hashlib.sha256(read(f["name"])).digest()
         except Fail: pass   # 大きすぎるもの、途中で消えたもの
     return o
+TABLES = ("xlsx", "xlsm", "xls", "csv", "tsv"); ext = lambda n: n.rsplit(".", 1)[-1].lower()
+def bases(n, d):
+    """プレビューで比べる元のファイルを d に置く。同じ名前の元があればそれ、なければ（別の名前で保存した結果）、渡された表のすべてを候補にする"""
+    old = [x for x in git("ls-tree", "-z", "--name-only", "HEAD").stdout.decode(errors="replace").split("\0") if x]; o = []
+    for x in [n] if n in old else [x for x in old if ext(x) in TABLES][:5]:
+        r = git("show", f"HEAD:{x}")
+        if r.returncode == 0 and len(r.stdout) <= MAX: open(f"{d}/{len(o)}", "wb").write(r.stdout); o.append({"name": x, "sure": x == n})
+    json.dump(o, open(d + "/list.json", "w"))
 PV = threading.Semaphore(2)
 def preview(n, *more):
     """中身の簡単な表示。別のプログラムにして、壊れたファイルや大きなファイルで窓口が止まらないようにする"""
     b = read(n)
     if not PV.acquire(timeout=20): raise Fail(503, "ほかのプレビューを作っています。少し待ってから、もう一度押してください")
-    try: r = subprocess.run(["python3", "-I", "/opt/qwen/preview.py", n.rsplit(".", 1)[-1].lower(), *more], input=b, capture_output=True, timeout=60, cwd="/tmp")
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            if not more and ext(n) in TABLES: bases(n, d); more = ("diff", d)
+            r = subprocess.run(["python3", "-I", "/opt/qwen/preview.py", ext(n), *more], input=b, capture_output=True, timeout=60, cwd="/tmp")
     except subprocess.TimeoutExpired: raise Fail(413, "プレビューに時間がかかりすぎるため、やめました。受け取って確かめてください")
     finally: PV.release()
     if r.returncode or len(r.stdout) > MAX: raise Fail(409, "プレビューを作れませんでした。受け取って確かめてください")
@@ -169,6 +181,25 @@ class H(http.server.BaseHTTPRequestHandler):
             elif s.path.startswith("/files/") and s.command == "GET": return s.out(200, read(name(s.path[7:])), "application/octet-stream")
             elif s.path.startswith("/preview/") and s.command == "GET": return s.out(200, preview(name(s.path[9:])))
             elif s.path.startswith("/pictures/") and s.command == "GET": return s.out(200, preview(name(s.path[10:]), "pictures"))
+            elif s.path.startswith("/files/") and s.command == "DELETE":
+                f = name(s.path[7:])
+                with L:
+                    if J["state"] == "busy": raise Fail(409, "作業中は消せません")
+                    read(f); os.unlink(f"{W}/{f}"); git("commit", "-qm", "消したファイル", "--", f); TOLD[f] = "消しました"
+                r = {"ok": True}
+            elif s.path.startswith("/replace/") and s.command == "PUT":
+                f = name(s.path[9:]); tmp = W + "/.received"
+                with L:
+                    if J["state"] == "busy": raise Fail(409, "作業中は差し替えられません")
+                    read(f)
+                    try:
+                        with open(tmp, "wb") as g: g.write(b)
+                        os.replace(tmp, f"{W}/{f}")
+                    except OSError:
+                        if os.path.exists(tmp): os.unlink(tmp)
+                        raise Fail(507, "作業場所がいっぱいです")
+                    git("add", "--", f); git("commit", "-qm", "差し替えたファイル", "--", f); TOLD[f] = "新しいものに差し替えました"
+                r = {"ok": True}
             elif s.path.startswith("/files/") and s.command == "PUT":
                 f = name(s.path[7:])
                 with L:
@@ -179,19 +210,20 @@ class H(http.server.BaseHTTPRequestHandler):
                         with os.fdopen(fd, "wb") as g: g.write(b)
                     except OSError: os.unlink(f"{W}/{f}"); raise Fail(507, "作業場所がいっぱいです")
                     git("add", "--", f); git("commit", "-qm", "受け取ったファイル", "--", f)
+                    if f in TOLD: TOLD[f] = "新しいものに差し替えました"
                 r = {"ok": True}
             elif k == ("POST", "/ask"):
                 t = json.loads(b).get("text")
                 if not isinstance(t, str) or not t.strip() or len(t) > 8000: raise Fail(400, "依頼は 8000 文字までで書いてください")
                 with L:
                     if J["state"] == "busy": raise Fail(409, "前の依頼を作業中です")
-                    J["messages"].append({"who": "user", "text": t}); J.update(state="busy", steps=0, doing="考えています"); C["start"] = C["last"] = time.monotonic(); h = ("前の依頼は、利用者が中断しました。その続きはしないで、次の依頼だけを行ってください。\n" if run["stopped"] else "") + "依頼:\n"; run["stopped"] = False
+                    J["messages"].append({"who": "user", "text": t}); J.update(state="busy", steps=0, doing="考えています"); C["start"] = C["last"] = time.monotonic(); h = ("前の依頼は、利用者が中断しました。その続きはしないで、次の依頼だけを行ってください。\n" if run["stopped"] else "") + "".join(f"利用者が「{n}」を{t}。前に読んだ内容は使わないでください。\n" for n, t in TOLD.items() if J["messages"][:-1]) + "依頼:\n"; run["stopped"] = False; TOLD.clear()
                 threading.Thread(target=work, args=(t, h), daemon=True).start(); r = {"ok": True}
             elif k == ("POST", "/stop"): stop(); r = {"ok": True}
             elif k == ("POST", "/label"):
-                d = json.loads(b); f, g = name(d["name"]), name(d["source"]); q = git("log", "--diff-filter=A", "--format=%H", "--", g).stdout.decode().split()
-                c = git("show", f"{q[-1]}:{g}") if q else None
-                if not c or c.returncode: raise Fail(404, "元のファイルがありません")
+                d = json.loads(b); f, g = name(d["name"]), name(d["source"]); q = git("log", "--format=%H", "--", g).stdout.decode().split()
+                c = next((c for h in q if (c := git("show", f"{h}:{g}")).returncode == 0), None)   # 消したファイルでも、最後に渡されたものを使う
+                if not c: raise Fail(404, "元のファイルがありません")
                 src = "/tmp/label-source" + os.path.splitext(g)[1]; open(src, "wb").write(c.stdout)
                 x = subprocess.run(["xl", "label", f"{W}/{f}", src], capture_output=True, text=True, timeout=60); os.unlink(src)
                 if x.returncode: raise Fail(409, "ラベルを付けられませんでした")
@@ -202,7 +234,7 @@ class H(http.server.BaseHTTPRequestHandler):
         except (ValueError, KeyError, AttributeError, TypeError): code, r = 400, {"error": "依頼の形が正しくありません"}
         except Exception as e: print("失敗:", repr(e)); code, r = 500, {"error": "処理に失敗しました"}
         s.out(code, json.dumps(r, ensure_ascii=False).encode())
-    do_GET = do_PUT = do_POST = go
+    do_GET = do_PUT = do_POST = do_DELETE = go
 class S(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True
 if os.path.exists(SOCK): os.unlink(SOCK)
 os.umask(0o177); s = S(SOCK, H); os.umask(0o077); [threading.Thread(target=f, daemon=True).start() for f in (watch, events)]; s.serve_forever()

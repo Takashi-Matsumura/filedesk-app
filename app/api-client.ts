@@ -1,4 +1,5 @@
-export type FileRow = { name: string; size: number; status: string; label: string; ok: boolean };
+/** got は、いまの中身を受け取り済みか */
+export type FileRow = { name: string; size: number; status: string; got: boolean; label: string; ok: boolean };
 /** who が step のものは操作の履歴で、at は依頼からの秒数。took（秒）、steps（操作の回数）、notes（確かめてほしいこと）、files（作られた・変わったファイルの名前）は、終わった依頼（who が user のもの）にだけ付く */
 export type Message = { who: "user" | "agent" | "system" | "step"; text: string; at?: number; took?: number; steps?: number; notes?: string[]; files?: string[] };
 export type Ai = { name: string; model: string; served: string; state: "checking" | "ok" | "other" | "down" };
@@ -15,7 +16,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function api(method: "GET" | "POST" | "PUT", path: string, body?: BodyInit) {
+export async function api(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: BodyInit) {
   const r = await fetch(`/api/${path}`, { method, body, headers: method === "GET" ? {} : { "X-App": "1" } }).catch(() => {
     throw new ApiError(0, "通信に失敗しました");
   });

@@ -1,5 +1,5 @@
 import { deskState, type AiInfo } from "@/lib/server/backend";
-import { labelNote, returnable } from "@/lib/server/files";
+import { labelNote, received, returnable } from "@/lib/server/files";
 import { json, own } from "@/lib/server/handler";
 import { IDLE } from "@/lib/server/sessions";
 
@@ -19,7 +19,7 @@ export const GET = own(async (s) => {
     ready: d.ready,
     job: d.job,
     ai: aiInfo(d.ai),
-    files: d.files.map((f) => ({ ...f, label: labelNote(s, f.name), ok: returnable(f.name) })),
+    files: d.files.map((f) => ({ name: f.name, size: f.size, status: f.status, got: received(s, f.name, f.age), label: labelNote(s, f.name), ok: returnable(f.name) })),
     left: Math.max(0, Math.floor(IDLE - (Date.now() - s.last) / 1000)),
   });
 }, false);

@@ -24,21 +24,39 @@ export function nameFrom(request: Request) {
   }
 }
 
-export async function upload(s: Session, name: string, data: Buffer) {
+export async function upload(s: Session, name: string, data: Buffer, replace: boolean) {
   const x = extension(name);
   if (!ACCEPT.includes(x)) throw new Fail(415, "渡せるのは Excel、Word、PowerPoint、CSV、テキスト、PDF だけです");
   const labels = OFFICE.has(x) ? readLabels(data, name) : {};
-  await desk(s, "PUT", `/files/${encodeName(name)}`, data);
+  // 依頼に使ったファイルを、ラベルの違うものに替えると、結果に付けるべきラベルが分からなくなる
+  const before = s.kept.get(name) ?? (s.used.has(name) ? s.sources.get(name) : undefined);
+  if (before && labelKey(before) !== labelKey(labels)) throw new Fail(409, "前に渡したものと秘密度ラベルが違うため、同じ名前では渡せません。ファイル名を変えて渡してください");
+  await desk(s, "PUT", `/${replace ? "replace" : "files"}/${encodeName(name)}`, data);
   s.sources.set(name, labels);
+  s.kept.delete(name);
+  s.picks.delete(name);
+  s.got.delete(name);
   return labelText(labels);
 }
+
+export async function remove(s: Session, name: string) {
+  await desk(s, "DELETE", `/files/${encodeName(name)}`);
+  const labels = s.sources.get(name);
+  if (labels && s.used.has(name)) s.kept.set(name, labels);
+  s.sources.delete(name);
+  s.picks.delete(name);
+  s.got.delete(name);
+}
+
+/** 結果を受け取ったあとで変わっていないか */
+export const received = (s: Session, name: string, age: number) => (s.got.get(name) ?? 0) > Date.now() - age * 1000;
 
 /** このファイルに付いているべきラベルと、そのラベルを持つ元のファイル。決められないときは、利用者に選んでもらう */
 function expected(s: Session, name: string): { labels: Labels; source?: string } {
   const own = s.sources.get(name);
   if (own) return { labels: own, source: name };
   const kinds = new Map<string, { labels: Labels; source: string }>();
-  for (const [source, labels] of s.sources) if (labelKey(labels)) kinds.set(labelKey(labels), { labels, source });
+  for (const [source, labels] of [...s.sources, ...s.kept]) if (labelKey(labels)) kinds.set(labelKey(labels), { labels, source });
   if (kinds.size > 1) {
     const source = s.picks.get(name);
     if (!source)
@@ -46,7 +64,7 @@ function expected(s: Session, name: string): { labels: Labels; source?: string }
         need: "pick",
         choices: [...kinds.values()].map((k) => ({ source: k.source, label: labelText(k.labels) })),
       });
-    return { labels: s.sources.get(source) ?? {}, source };
+    return { labels: s.sources.get(source) ?? s.kept.get(source) ?? {}, source };
   }
   return kinds.values().next().value ?? { labels: {} };
 }
@@ -78,5 +96,6 @@ export async function fetchResult(s: Session, name: string, confirmed: boolean) 
       throw new Fail(409, `「${name}」の秘密度ラベル（${labelText(got) || "なし"}）が、元のファイル（${labelText(want.labels) || "なし"}）と違うため、渡せません`);
   } else if (labelKey(want.labels) && !confirmed)
     throw new Fail(409, `この種類のファイルには秘密度ラベルを付けられません。元のファイルのラベルは「${labelText(want.labels)}」です。同じ扱いで管理してください`, { need: "confirm" });
+  s.got.set(name, Date.now());
   return data;
 }

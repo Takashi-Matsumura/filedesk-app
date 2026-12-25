@@ -14,12 +14,20 @@ function cell(c: Record<string, unknown>): Cell {
   if (c.b === true) o.b = true;
   if (typeof c.c === "string" && /^#[0-9a-f]{6}$/.test(c.c)) o.c = c.c;
   if (typeof c.f === "string") o.f = text(c.f, 300);
+  if (c.m === true) {
+    o.m = true;
+    o.o = text(c.o, 310);
+  }
   return o;
 }
+const count = (v: unknown) => (Number.isInteger(v) && (v as number) > 0 ? (v as number) : 0);
 const sheet = (s: Record<string, unknown>): Sheet => ({
   name: text(s.name, 100),
   rows: (Array.isArray(s.rows) ? s.rows.slice(0, 200) : []).map((r) => list(r, 40).map(cell)),
   more: s.more === true,
+  added: s.new === true,
+  changed: count(s.changed),
+  removed: count(s.removed),
 });
 
 /** 受け取る前に見る、中身の簡単な表示。作業環境から返るものは信用せず、決まった形の文字と色だけを通す */
@@ -31,7 +39,7 @@ export async function preview(s: Session, name: string): Promise<Preview> {
   } catch (e) {
     throw e instanceof Fail ? e : new Fail(502, "プレビューを作れませんでした。受け取って確かめてください");
   }
-  if (d.kind === "table") return { kind: "table", sheets: list(d.sheets, 30).map(sheet), pictures: d.pictures === true, moreSheets: d.moreSheets === true };
+  if (d.kind === "table") return { kind: "table", sheets: list(d.sheets, 30).map(sheet), pictures: d.pictures === true, moreSheets: d.moreSheets === true, base: text(d.base, 130), gone: Array.isArray(d.gone) ? d.gone.slice(0, 30).map((n) => text(n, 100)) : [] };
   return { kind: "text", text: text(d.text, 60_000), more: d.more === true };
 }
 
