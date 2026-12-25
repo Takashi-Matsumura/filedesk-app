@@ -92,6 +92,8 @@ python3 tests/web-check.py                             # Web アプリの全体
 ./run.sh down test
 ```
 
+モデルごとの結果の比較は [docs/model-check.md](docs/model-check.md) に残す。
+
 ## 主なファイル
 
 - `app/`: 画面と受付（API）
