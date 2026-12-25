@@ -103,7 +103,7 @@ def finish(before):
             # エラーのときは書き込まない。計算ソフトが知らない関数のエラーを、ファイルに残さないため
             elif code == 1 and (m := re.search(r"エラー \d+件: ([^。\n]*)", out)): notes.append(f"「{n}」の数式にエラーがあります。Excel で開いて確かめてください: {m[1][:300]}")
             else: notes.append(f"「{n}」の数式を計算できませんでした。Excel で開いて確かめてください")
-            if "【要確認】" in out: notes.append(f"「{n}」に、合計の範囲がそろっていない数式があります。合計が正しいか確かめてください:" + "".join("\n・" + l.strip() for l in out.split("【要確認】", 1)[1].split("\n")[1:] if l.strip())[:1500])
+            if "【要確認】" in out: notes.append(f"「{n}」に、間違っているかもしれない数式があります。金額が正しいか確かめてください:" + "".join("\n・" + l.strip() for l in out.split("【要確認】", 1)[1].split("\n")[1:] if l.strip())[:1500])
         except (OSError, subprocess.SubprocessError) as e:
             if run["stopped"]: break
             print("失敗:", repr(e)); notes.append(f"「{n}」の数式を計算できませんでした。Excel で開いて確かめてください")

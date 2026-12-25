@@ -99,4 +99,17 @@ c, t = total("合計.xlsx", {**GOOD, "E3": "=SUM(B2:D3)"}); ok("隣の行まで�
 c, t = total("合計.xlsx", {**GOOD, "C5": "=SUM(C2:C3)"}); ok("足し忘れた行を見つける", "1件" in t and "集計!C5" in t, t)
 c, t = total("合計.xlsx", {**GOOD, "E5": "=SUM(B2:D4)"}); ok("表全体を足す総計には何も言わない", "要確認" not in t, t)
 c, t = total("合計.xlsx", {**GOOD, **{f"{c}6": f"=SUM($B5:{c}5)" for c in "BCD"}, **{f"F{r}": f"=SUM(E$2:E{r})" for r in range(2, 5)}}); ok("累計には何も言わない", "要確認" not in t, t)
+def cond(*f):
+    wb = Workbook(); w = wb.active; w.title = "明細"
+    for d in ((2026, 4, 1), (2026, 4, 30), (2026, 5, 1)): w.append([__import__("datetime").datetime(*d), 10])
+    s = wb.create_sheet("集計"); s["A1"] = __import__("datetime").datetime(2026, 4, 1); s["A2"] = __import__("datetime").datetime(2026, 4, 30)
+    for i, c in enumerate(f, 1): s.cell(i, 3, "=SUMIFS(明細!$B:$B, " + ", ".join("明細!$A:$A, " + x for x in c) + ")")
+    wb.save("条件.xlsx"); return xl("calc", "条件.xlsx")[1]
+for n, c in (("文字の日付", ('">2026-04-01"', '"<=2026-04-30"')), ("斜線の日付", ('">2026/4/1"', '"<=2026/4/30"')), ("つないだ日付", ('">"&"2026-04-01"', '"<="&"2026-04-30"')), ("DATE", ('">"&DATE(2026,4,1)', '"<"&DATE(2026,5,1)')), ("セルの日付", ('">"&$A$1', '"<="&$A$2'))):
+    t = cond(c); ok(f"月の初日が抜ける条件を見つける（{n}）", "1件" in t and "初日のデータが入りません" in t and "集計!C1" in t, t)
+for n, c in (("文字の日付", ('">=2026-04-01"', '"<2026-04-30"')), ("EOMONTH", ('">="&A1', '"<"&EOMONTH(A1,0)')), ("セルの日付", ('">="&A1', '"<"&A2'))):
+    t = cond(c); ok(f"月の末日が抜ける条件を見つける（{n}）", "1件" in t and "末日のデータが入りません" in t, t)
+t = cond(('">=2026-04-01"', '"<=2026-05-01"')); ok("次の月の初日が混ざる条件を見つける", "1件" in t and "次の月の初日" in t, t)
+t = cond(('">=2026-04-01"', '"<=2026-04-30"'), ('">=2026-04-01"', '"<2026-05-01"'), ('">2026-03-31"', '"<2026-05-01"'), ('">="&DATE(2026,4,1)', '"<"&DATE(2026,5,1)'), ('">="&A1', '"<="&EOMONTH(A1,0)'), ('">="&A1', '"<"&EOMONTH(A1,0)+1'), ('">=2026-04-01"', '"<=2026-04-01"'), ('"<>2026-04-01"',), ('">2026-04-10"', '"<2026-04-20"'))
+ok("正しい条件には何も言わない", "要確認" not in t and "エラーなし" in t, t)
 print("すべて OK" if not bad else f"NG {bad}件"); raise SystemExit(bool(bad))

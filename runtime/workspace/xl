@@ -1,14 +1,14 @@
 #!/usr/bin/python3
 """Excel の確認用ツール。
   xl info ファイル…          シート、数式、グラフ、マクロなどの有無を表示する
-  xl calc ファイル [保存先]   数式の計算結果を LibreOffice で求めてファイルに入れ、エラーと、合計の範囲が隣とそろっているかを調べる。入っている結果と同じなら、ファイルは変えない
+  xl calc ファイル [保存先]   数式の計算結果を LibreOffice で求めてファイルに入れ、エラー、合計の範囲の不ぞろい、月の初日や末日が抜ける条件を調べる。入っている結果と同じなら、ファイルは変えない
   xl check 元 新             編集で失われたもの（グラフ、図形、ラベルなど）と、グラフや図形で隠れたセルがないかを調べる
   xl restore 元 新           openpyxl で保存して消えた図形と、変わったグラフの見た目とピボットテーブルを、元のファイルから新へ戻す
   xl move ファイル シート 列数 [行数]   シート上のグラフと図形を、右へ列数、下へ行数だけずらす（例: xl move a.xlsx 明細 1）
   xl label 新 元…            元のファイルの秘密度ラベルを新へ付ける
   xl convert 元 新           形式を変える（xls→xlsx、xlsx→pdf など）
 """
-import collections, copy, math, os, posixpath, re, shutil, subprocess, sys, tempfile, zipfile
+import calendar, collections, copy, datetime, math, os, posixpath, re, shutil, subprocess, sys, tempfile, zipfile
 import warnings; warnings.filterwarnings("ignore")
 from lxml import etree
 from openpyxl import load_workbook
@@ -80,6 +80,37 @@ def sums(ws):
                         elif span != top and n * 2 > len(g): out.append(f"{ws.title}!{x.coordinate} {x.value} は、足す範囲の始まりか終わりが、並びのほかの合計と違います")
                 if k is not None: run.append(k)
     return out
+COND = re.compile(r"""(<>|>=|<=|>|<)\s*(?:"\s*&\s*"?|&\s*)?\s*(?:
+    (?P<y>\d{4})[-/](?P<m>\d{1,2})[-/](?P<d>\d{1,2})(?!\d) | DATE\((?P<ym>[^()]*),\s*(?P<day>\d+)\s*\)(?!\s*[-+]) |
+    (?P<eom>EOMONTH\((?:[^()]|\([^()]*\))*\))(?!\s*[-+]) | (?<=&)\s*(?P<ref>\$?[A-Z]{1,3}\$?\d+)(?![\w(!:]|\s*[-+]))""", re.I | re.X)
+def edge(m, vals):
+    """条件の日付が、月の初日なら 1、末日なら -1、どちらでもなければ 0"""
+    if m["eom"]: return -1
+    if m["ref"]:
+        v = vals[m["ref"].replace("$", "")].value
+        if not isinstance(v, (datetime.datetime, datetime.date)): return 0
+        y, mo, d = v.year, v.month, v.day
+    elif m["y"]: y, mo, d = int(m["y"]), int(m["m"]), int(m["d"])
+    else:
+        d = int(m["day"]); n = re.fullmatch(r"\s*(\d{4})\s*,\s*(\d{1,2})\s*", m["ym"])
+        if d < 2 or d == 31: return 1 if d == 1 else -1   # DATE(年, 月, 0) は前の月の末日
+        if not n: return 0
+        y, mo = int(n[1]), int(n[2])
+    return 1 if d == 1 else -1 if 1 <= mo <= 12 and d == calendar.monthrange(y, mo)[1] else 0
+def dates(ws, vals):
+    """「4月1日より後」のように、月の初日や末日のデータが抜ける（または翌月の初日が混ざる）条件を探す"""
+    out = {}
+    for r in ws.iter_rows():
+        for x in r:
+            if x.data_type != "f" or not isinstance(x.value, str): continue
+            c = [(m[1], edge(m, vals), m[0][len(m[1]):].strip(' "&')) for m in COND.finditer(x.value)]
+            for op, e, t in c:
+                if op == ">" and e == 1: w = f"条件「>{t}」では、月の初日のデータが入りません。初日も含めるなら「>=」にします"
+                elif op == "<" and e == -1: w = f"条件「<{t}」では、月の末日のデータが入りません。末日も含めるなら「<=」にします"
+                elif op == "<=" and e == 1 and any(o in (">", ">=") and u != t for o, _, u in c): w = f"条件「<={t}」では、次の月の初日のデータも入ります。含めないなら「<」にします"
+                else: continue
+                out.setdefault(w, []).append(x.coordinate)
+    return [f"{ws.title}!{'、'.join(k[:8])}{' など' if len(k) > 8 else ''} の{w}" for w, k in out.items()]
 def calc(p, dst=None):
     """LibreOffice で計算した値だけを読み、元のファイルの書式は変えずに、計算結果をファイルに入れる。結果がすでに入っていれば、読むだけの依頼で元のファイルを変えないよう、書き込まない"""
     usable(p); dst = dst or p
@@ -95,8 +126,8 @@ def calc(p, dst=None):
         if not keep: inject(p, dst, vals)
         elif os.path.abspath(dst) != os.path.abspath(p): shutil.copyfile(p, dst)
     print(f"数式 {n}件を計算しました" + (f"。エラー {len(err)}件: " + "、".join(err[:20]) if err else "。エラーなし") + ("。結果は入っている値と同じなので、書き込んでいません" if keep else ""))
-    odd = [t for ws in wb.worksheets for t in sums(ws)]
-    if odd: print(f"【要確認】合計の範囲がそろっていない数式が {len(odd)}件あります。自分で入れた数式なら、正しい範囲に直してから、もう一度 xl calc をしてください。元のファイルにあった数式なら、直さずに利用者へ伝えてください:\n  " + "\n  ".join(odd[:20]))
+    odd = [t for ws in wb.worksheets for t in sums(ws) + dates(ws, v[ws.title])]
+    if odd: print(f"【要確認】金額が違っているかもしれない数式が {len(odd)}件あります。自分で入れた数式なら、正しく直してから、もう一度 xl calc をしてください。元のファイルにあった数式なら、直さずに利用者へ伝えてください:\n  " + "\n  ".join(odd[:20]))
     sys.exit(bool(err))
 def inject(src, dst, vals):
     import datetime
