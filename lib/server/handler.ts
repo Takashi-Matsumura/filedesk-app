@@ -1,4 +1,4 @@
-import { MAX_FILE } from "./backend";
+import { MAX_FILE } from "../kinds";
 import { Fail } from "./fail";
 import { allowedHost } from "./hosts";
 import { findSession, type Session } from "./sessions";

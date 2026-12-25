@@ -1,5 +1,5 @@
 """作業環境の窓口。Web アプリから使えるのはここにある操作だけで、OpenCode の API（端末や設定の操作を含む）は渡さない。
-  GET /state   PUT|GET /files/名前   POST /ask {"text"}   POST /stop   POST /label {"name","source"}"""
+  GET /state   PUT|GET /files/名前   GET /preview/名前   GET /pictures/名前   POST /ask {"text"}   POST /stop   POST /label {"name","source"}"""
 import base64, hashlib, hmac, http.client, http.server, json, os, re, signal, socketserver, stat, subprocess, threading, time, urllib.parse
 W = "/work"; SOCK = "/run/api/api.sock"; KEY = os.environ["OPENCODE_PASSWORD"]; OC = ("127.0.0.1", 4096); MAX = 20 << 20; LIMIT = 2400   # LIMIT は、1回の依頼を打ち切るまでの秒数
 AUTH = {"Authorization": "Basic " + base64.b64encode(("opencode:" + KEY).encode()).decode()}
@@ -68,14 +68,23 @@ def read(n):
         if not stat.S_ISREG(s.st_mode): raise Fail(404, "ファイルがありません")
         if s.st_size > MAX: raise Fail(413, "ファイルが大きすぎます")
         return f.read(MAX)
-def books():
-    """作業フォルダの Excel と、その中身の目印"""
+def marks():
+    """作業フォルダのファイルと、その中身の目印"""
     o = {}
     for f in files():
-        if f["name"].lower().endswith((".xlsx", ".xlsm")):
-            try: o[f["name"]] = hashlib.sha256(read(f["name"])).digest()
-            except Fail: pass   # 大きすぎるもの、途中で消えたもの
+        try: o[f["name"]] = hashlib.sha256(read(f["name"])).digest()
+        except Fail: pass   # 大きすぎるもの、途中で消えたもの
     return o
+PV = threading.Semaphore(2)
+def preview(n, *more):
+    """中身の簡単な表示。別のプログラムにして、壊れたファイルや大きなファイルで窓口が止まらないようにする"""
+    b = read(n)
+    if not PV.acquire(timeout=20): raise Fail(503, "ほかのプレビューを作っています。少し待ってから、もう一度押してください")
+    try: r = subprocess.run(["python3", "-I", "/opt/qwen/preview.py", n.rsplit(".", 1)[-1].lower(), *more], input=b, capture_output=True, timeout=60, cwd="/tmp")
+    except subprocess.TimeoutExpired: raise Fail(413, "プレビューに時間がかかりすぎるため、やめました。受け取って確かめてください")
+    finally: PV.release()
+    if r.returncode or len(r.stdout) > MAX: raise Fail(409, "プレビューを作れませんでした。受け取って確かめてください")
+    return r.stdout
 def calc(n, dst):
     """xl calc を動かし、（終了コード、出力）を返す。中断や時間切れのときに、計算ソフトごと止められるようにする"""
     p = subprocess.Popen(["xl", "calc", f"{W}/{n}", dst], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
@@ -92,8 +101,8 @@ def calc(n, dst):
 def finish(before):
     """この依頼で作られた・変わった Excel に、計算結果を入れる。AI が忘れても、開いたときに数字が空にならないようにする。利用者に知らせることを返す"""
     notes = []; tmp = W + "/.calc-result"
-    for n, h in books().items():
-        if before.get(n) == h or run["stopped"]: continue
+    for n, h in marks().items():
+        if not n.lower().endswith((".xlsx", ".xlsm")) or before.get(n) == h or run["stopped"]: continue
         with L: J["doing"] = "数式を計算しています"; C["last"] = time.monotonic()
         try:
             code, out = calc(n, tmp)
@@ -113,9 +122,9 @@ def finish(before):
     return notes
 def work(text, head):
     a = ["opencode", "run", "--server", "http://%s:%d" % OC, "--auto", "--format", "json"] + (["--session", run["sid"]] if run["sid"] else []) + [head + text]   # 先頭に文字を付け、依頼文がオプションと解釈されないようにする
-    said = False; notes = []; t = threading.Timer(LIMIT, stop)   # 上限には、終わったあとの計算も含める
+    said = False; notes = []; made = []; before = None; t = threading.Timer(LIMIT, stop)   # 上限には、終わったあとの計算も含める
     try:
-        before = books()
+        before = marks()
         p = subprocess.Popen(a, cwd=W, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True); run["p"] = p; t.start()
         for l in p.stdout:
             try: e = json.loads(l)
@@ -127,10 +136,12 @@ def work(text, head):
         p.wait(); run["p"] = None; notes = finish(before)
     except Exception as e: print("失敗:", repr(e))
     finally: t.cancel()
+    try: made = [n for n, h in marks().items() if before is not None and before.get(n) != h]   # この依頼で作られた・変わったファイル
+    except Exception as e: print("失敗:", repr(e))
     with L:
         if run["stopped"]: J["messages"].append({"who": "system", "text": "作業を中断しました。途中のファイルが残っていることがあります。"})
         elif not said: J["messages"].append({"who": "system", "text": "答えが返りませんでした。もう一度依頼してください。"})
-        next(m for m in reversed(J["messages"]) if m["who"] == "user").update(took=int(time.monotonic() - C["start"]), steps=J["steps"], notes=notes)   # かかった時間と、計算で分かったことを、依頼と一緒に残す
+        next(m for m in reversed(J["messages"]) if m["who"] == "user").update(took=int(time.monotonic() - C["start"]), steps=J["steps"], notes=notes, files=made)   # かかった時間と、計算で分かったことを、依頼と一緒に残す
         J.update(state="idle", doing=""); run["p"] = None
 def stop():
     with L:
@@ -156,6 +167,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 if j["state"] == "busy": now = time.monotonic(); j.update(elapsed=int(now - C["start"]), quiet=int(now - C["last"]))
                 r = {"ready": api("GET", "/api/session") == 200, "files": files(), "job": j, "ai": a}
             elif s.path.startswith("/files/") and s.command == "GET": return s.out(200, read(name(s.path[7:])), "application/octet-stream")
+            elif s.path.startswith("/preview/") and s.command == "GET": return s.out(200, preview(name(s.path[9:])))
+            elif s.path.startswith("/pictures/") and s.command == "GET": return s.out(200, preview(name(s.path[10:]), "pictures"))
             elif s.path.startswith("/files/") and s.command == "PUT":
                 f = name(s.path[7:])
                 with L:

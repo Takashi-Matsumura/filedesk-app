@@ -1,3 +1,4 @@
+import { ACCEPT, extension } from "../kinds";
 import { desk } from "./backend";
 import { Fail } from "./fail";
 import { encodeName } from "./handler";
@@ -5,10 +6,8 @@ import { labelKey, labelText, readLabels, type Labels } from "./labels";
 import type { Session } from "./sessions";
 
 const OFFICE = new Set(["xlsx", "xlsm", "docx", "pptx"]);
-const ACCEPT = new Set([...OFFICE, "xls", "doc", "csv", "tsv", "txt", "pdf"]);
 const RETURN = new Set([...ACCEPT, "png", "md"]);
 
-const extension = (n: string) => (n.includes(".") ? n.split(".").pop()!.toLowerCase() : "");
 export const returnable = (n: string) => RETURN.has(extension(n));
 
 export function checkName(name: string) {
@@ -27,7 +26,7 @@ export function nameFrom(request: Request) {
 
 export async function upload(s: Session, name: string, data: Buffer) {
   const x = extension(name);
-  if (!ACCEPT.has(x)) throw new Fail(415, "渡せるのは Excel、Word、PowerPoint、CSV、テキスト、PDF だけです");
+  if (!ACCEPT.includes(x)) throw new Fail(415, "渡せるのは Excel、Word、PowerPoint、CSV、テキスト、PDF だけです");
   const labels = OFFICE.has(x) ? readLabels(data, name) : {};
   await desk(s, "PUT", `/files/${encodeName(name)}`, data);
   s.sources.set(name, labels);

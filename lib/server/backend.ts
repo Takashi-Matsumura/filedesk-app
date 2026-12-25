@@ -1,13 +1,13 @@
 import http from "node:http";
+import { MAX_FILE } from "../kinds";
 import { Fail } from "./fail";
 
 const BASE = process.env.FILEDESK_RUN_DIR ?? "/run/qwen";
-export const MAX_FILE = 20 * 1024 * 1024;
 
 export type Workspace = { id: string; owner: string; password: string };
 export type FileInfo = { name: string; size: number; status: string };
-/** who が step のものは操作の履歴で、at は依頼からの秒数。took（秒）、steps（操作の回数）、notes（確かめてほしいこと）は、終わった依頼（who が user のもの）にだけ付く */
-export type Message = { who: "user" | "agent" | "system" | "step"; text: string; at?: number; took?: number; steps?: number; notes?: string[] };
+/** who が step のものは操作の履歴で、at は依頼からの秒数。took（秒）、steps（操作の回数）、notes（確かめてほしいこと）、files（作られた・変わったファイルの名前）は、終わった依頼（who が user のもの）にだけ付く */
+export type Message = { who: "user" | "agent" | "system" | "step"; text: string; at?: number; took?: number; steps?: number; notes?: string[]; files?: string[] };
 /** 使っている AI。name と model は設定、served は AI サーバーが実際に答えたモデル */
 export type AiInfo = { name: string; model: string; served: string; state: "checking" | "ok" | "other" | "down" };
 export type DeskState = {
