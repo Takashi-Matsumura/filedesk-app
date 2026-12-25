@@ -29,31 +29,6 @@ def watch():
         time.sleep(15 if n["state"] == "ok" else 5)
 # 依頼を始めた時刻と、AI が最後に反応した時刻
 C = {"start": 0.0, "last": 0.0}
-class Hands:
-    """AI が頼んだ操作（プログラムの実行など）に使った時間。同時に動くものは重ねて数えない。残りが、AI が考えたり書いたりした時間"""
-    def __init__(s): s.l = threading.Lock(); s.reset()
-    def reset(s): s.on = set(); s.sum = s.since = 0.0
-    def start(s, i):
-        with s.l:
-            if not s.on: s.since = time.monotonic()
-            s.on.add(i)
-    def end(s, i=None):
-        """i がなければ、すべて終わったとみなす"""
-        with s.l:
-            if s.on and (i is None or s.on == {i}): s.sum += time.monotonic() - s.since; s.on.clear()
-            s.on.discard(i)
-    def total(s):
-        with s.l: return s.sum + (time.monotonic() - s.since if s.on else 0)
-HANDS = Hands()
-def spent():
-    """依頼を始めてからの時間と、そのうち AI が考えたり書いたりした時間"""
-    t = time.monotonic() - C["start"]; return {"took": int(t), "think": int(max(0, t - HANDS.total()))}
-def heard(e):
-    k = str(e.get("type")); d = e.get("data") or e.get("properties"); i = d.get("id") if isinstance(d, dict) else None
-    if k.startswith("session."): C["last"] = time.monotonic()
-    if k == "session.tool.called": HANDS.start(i)
-    elif k.startswith("session.tool.") and k != "session.tool.progress" and not k.startswith("session.tool.input."): HANDS.end(i)
-    elif k == "session.step.ended" or k.startswith("session.execution."): HANDS.end()
 def events():
     """OpenCode の通知を聞き続ける。考えている間も、文字が作られるたびに届くので、止まっていないことが分かる"""
     while True:
@@ -65,10 +40,10 @@ def events():
                 if not l.startswith(b"data:"): continue
                 try: e = json.loads(l[5:])
                 except ValueError: continue
-                if isinstance(e, dict): heard(e)
+                if str(e.get("type")).startswith("session."): C["last"] = time.monotonic()
         except (OSError, http.client.HTTPException, AttributeError): pass
         finally: c.close()
-        HANDS.end(); time.sleep(1)   # 終わりの通知を聞き逃して、数え続けないようにする
+        time.sleep(1)
 class Fail(Exception):
     def __init__(s, code, msg): super().__init__(msg); s.code = code
 def git(*a): return subprocess.run(["git", "--literal-pathspecs", "-C", W, *a], capture_output=True, timeout=30)
@@ -186,7 +161,7 @@ def work(text, head):
             with L:
                 if e.get("type") == "tool_use": J["steps"] += 1; J["doing"] = DOING.get(q.get("tool"), "作業しています"); J["messages"].append({"who": "step", "text": did(q), "at": int(time.monotonic() - C["start"]), **on})
                 elif e.get("type") == "text" and q.get("text", "").strip(): J["messages"].append({"who": "agent", "text": q["text"][:20000]}); said = True
-        p.wait(); run["p"] = None; HANDS.end(); HANDS.start("calc"); notes = finish(before)   # 自動の計算は、AI の時間に入れない
+        p.wait(); run["p"] = None; notes = finish(before)
     except Exception as e: print("失敗:", repr(e))
     finally: t.cancel()
     try: made = [n for n, h in marks().items() if before is not None and before.get(n) != h]   # この依頼で作られた・変わったファイル
@@ -194,8 +169,8 @@ def work(text, head):
     with L:
         if run["stopped"]: J["messages"].append({"who": "system", "text": "作業を中断しました。途中のファイルが残っていることがあります。"})
         elif not said: J["messages"].append({"who": "system", "text": "答えが返りませんでした。もう一度依頼してください。"})
-        next(m for m in reversed(J["messages"]) if m["who"] == "user").update(**spent(), steps=J["steps"], notes=notes, files=made)   # かかった時間と、計算で分かったことを、依頼と一緒に残す
-        J.update(state="idle", doing=""); run["p"] = None; HANDS.end()
+        next(m for m in reversed(J["messages"]) if m["who"] == "user").update(took=int(time.monotonic() - C["start"]), steps=J["steps"], notes=notes, files=made)   # かかった時間と、計算で分かったことを、依頼と一緒に残す
+        J.update(state="idle", doing=""); run["p"] = None
 def stop():
     with L:
         if J["state"] != "busy": return
@@ -217,7 +192,7 @@ class H(http.server.BaseHTTPRequestHandler):
             b = s.rfile.read(n); k = (s.command, s.path)
             if k == ("GET", "/state"):
                 with L: j = json.loads(json.dumps(J)); a = dict(A)
-                if j["state"] == "busy": t = spent(); j.update(elapsed=t["took"], think=t["think"], quiet=int(time.monotonic() - C["last"]))
+                if j["state"] == "busy": now = time.monotonic(); j.update(elapsed=int(now - C["start"]), quiet=int(now - C["last"]))
                 r = {"ready": api("GET", "/api/session") == 200, "files": files(), "job": j, "ai": a}
             elif s.path.startswith("/files/") and s.command == "GET": return s.out(200, read(name(s.path[7:])), "application/octet-stream")
             elif s.path.startswith("/preview/") and s.command == "GET": return s.out(200, preview(name(s.path[9:])))
@@ -258,7 +233,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 if not isinstance(t, str) or not t.strip() or len(t) > 8000: raise Fail(400, "依頼は 8000 文字までで書いてください")
                 with L:
                     if J["state"] == "busy": raise Fail(409, "前の依頼を作業中です")
-                    J["messages"].append({"who": "user", "text": t}); J.update(state="busy", steps=0, doing="考えています"); C["start"] = C["last"] = time.monotonic(); HANDS.reset(); h = ("前の依頼は、利用者が中断しました。その続きはしないで、次の依頼だけを行ってください。\n" if run["stopped"] else "") + "".join(f"利用者が「{n}」を{t}。前に読んだ内容は使わないでください。\n" for n, t in TOLD.items() if J["messages"][:-1]) + "依頼:\n"; run["stopped"] = False; TOLD.clear()
+                    J["messages"].append({"who": "user", "text": t}); J.update(state="busy", steps=0, doing="考えています"); C["start"] = C["last"] = time.monotonic(); h = ("前の依頼は、利用者が中断しました。その続きはしないで、次の依頼だけを行ってください。\n" if run["stopped"] else "") + "".join(f"利用者が「{n}」を{t}。前に読んだ内容は使わないでください。\n" for n, t in TOLD.items() if J["messages"][:-1]) + "依頼:\n"; run["stopped"] = False; TOLD.clear()
                 threading.Thread(target=work, args=(t, h), daemon=True).start(); r = {"ok": True}
             elif k == ("POST", "/stop"): stop(); r = {"ok": True}
             elif k == ("POST", "/revert"):

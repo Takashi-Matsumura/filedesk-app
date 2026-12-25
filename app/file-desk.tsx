@@ -553,16 +553,12 @@ export function FileDesk() {
               {/* 何度も変わるので、読み上げの対象（role="status"）には入れない */}
               {busy && state.job.elapsed !== undefined && state.job.quiet !== undefined && (
                 <span id="times" tabIndex={0} aria-describedby="times-tip" className="group relative cursor-help text-sm text-neutral-600 tabular-nums">
-                  {state.job.think !== undefined && `AI ${duration(state.job.think)} / `}全体 {duration(state.job.elapsed)}
+                  今の操作 {duration(current(state.job.messages, state.job.elapsed))} / 全体 {duration(state.job.elapsed)}
                   {state.job.quiet >= 60 && <span className="ml-2 text-amber-800">（AI の反応待ち {duration(state.job.quiet)}）</span>}
                   <Tip id="times-tip" align="left">
-                    {state.job.think !== undefined && (
-                      <>
-                        AI: 考えたり、文章やプログラムを書いたりした時間
-                        <br />
-                      </>
-                    )}
-                    全体: 依頼してからの経過時間{state.job.think !== undefined && "（残りは、ファイルの読み書きや計算の時間）"}
+                    今の操作: 前の操作が終わってからの時間（AI が考えて、実行し終わるまで）
+                    <br />
+                    全体: 依頼してからの経過時間
                     <br />
                     AI の最後の反応: {duration(state.job.quiet)}前
                   </Tip>
@@ -719,6 +715,12 @@ function Bell({ on, toggle }: { on: boolean; toggle: () => Promise<boolean> }) {
   );
 }
 
+/** いま進めている操作にかかっている秒数。履歴の時刻は操作が終わったときのものなので、最後のものから数える */
+function current(messages: Message[], elapsed: number) {
+  const from = messages.findLastIndex((m) => m.who === "user");
+  return Math.max(0, elapsed - (messages.slice(from + 1).findLast((m) => m.who === "step")?.at ?? 0));
+}
+
 /** 使っている生成 AI と、つながっているか。設定と違うモデルが動いているときは、実際のモデルも出す */
 function AiStatus({ ai }: { ai: Ai }) {
   const [look, note] = {
@@ -740,12 +742,12 @@ function AiStatus({ ai }: { ai: Ai }) {
 }
 
 /** 1回の依頼と、それに対する返答 */
-type Turn = { request?: string; took?: number; think?: number; steps?: number; notes?: string[]; files?: string[]; replies: Message[] };
+type Turn = { request?: string; took?: number; steps?: number; notes?: string[]; files?: string[]; replies: Message[] };
 
 function turns(messages: Message[]) {
   const all: Turn[] = [];
   for (const m of messages) {
-    if (m.who === "user") all.push({ request: m.text, took: m.took, think: m.think, steps: m.steps, notes: m.notes, files: m.files, replies: [] });
+    if (m.who === "user") all.push({ request: m.text, took: m.took, steps: m.steps, notes: m.notes, files: m.files, replies: [] });
     else if (all.length) all[all.length - 1].replies.push(m);
     else all.push({ replies: [m] });
   }
@@ -847,8 +849,7 @@ function TurnView({ turn, busy, files, locked, onPreview, onReceive, onReceiveAl
         )}
         {turn.took !== undefined && (
           <p className="took text-right text-sm text-neutral-600 tabular-nums">
-            処理時間 {turn.think !== undefined && `AI ${duration(turn.think)} / 全体 `}
-            {duration(turn.took)}（操作 {turn.steps ?? 0}回）
+            処理時間 {duration(turn.took)}（操作 {turn.steps ?? 0}回）
           </p>
         )}
         {/* 作業中は開いて、右に操作しているファイルを出す。終わったら畳む */}
