@@ -70,7 +70,7 @@ web)   # Web アプリ。この Mac の 127.0.0.1:8120 だけで待ち受ける�
   docker exec "$M" test -e /run/qwen/guard.ok 2>/dev/null || { echo "通信先を絞る規則が入っていません。先に run.sh start を実行してください" >&2; exit 1; }
   docker rm -f "$A" >/dev/null 2>&1 || true
   docker run -d --name "$A" --network "$WNET" --dns 127.0.0.1 --user 1700:1500 -p 127.0.0.1:8120:8120 --read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m --memory-swap 512m --pids-limit 200 \
-    --log-opt max-size=1m --log-opt max-file=3 --restart no -v /run/qwen:/run/qwen:ro ${IDLE:+-e FILEDESK_IDLE=$IDLE} "$AI" >/dev/null ;;
+    --log-opt max-size=1m --log-opt max-file=3 --restart no -v /run/qwen:/run/qwen:ro ${IDLE:+-e FILEDESK_IDLE=$IDLE} ${AWAY:+-e FILEDESK_AWAY=$AWAY} "$AI" >/dev/null ;;
 stop) docker rm -f "$A" "$M" >/dev/null 2>&1 || true ;;
 list) call GET /workspaces ;;
 up) o="$(call POST /workspaces "{\"owner\":\"$n\"}")" || { echo "$o" >&2; exit 1; } ;;   # 成功したときの返事にはパスワードがあるので、画面に出さない

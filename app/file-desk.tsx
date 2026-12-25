@@ -265,6 +265,7 @@ export function FileDesk() {
           <ul className="my-4 list-disc pl-6">
             <li>顧客情報、個人情報、パスワードなどは入れないでください。</li>
             <li>終了するか、1時間使わないと、ファイルと会話は消えます。結果は先に受け取ってください。</li>
+            <li>依頼する前にこの画面を閉じると、5分ほどで消えます。</li>
             <li>結果は、必ずご自身で確かめてから使ってください。</li>
           </ul>
           <button
@@ -286,8 +287,8 @@ export function FileDesk() {
       {state && (
         <main>
           <h2 className="mt-6 mb-2 text-lg font-bold">1. ファイル</h2>
-          {/* ファイルがあるときは、左に渡す場所、右に一覧を並べる。狭い画面では上下にする */}
-          <div className={some ? "grid gap-x-6 gap-y-3 sm:grid-cols-[13rem_minmax(0,1fr)]" : ""}>
+          {/* ファイルがあるときは、左に一覧、右に渡す場所を並べる。狭い画面では上下にする */}
+          <div className={some ? "grid gap-x-6 gap-y-3 sm:grid-cols-[minmax(0,1fr)_13rem]" : ""}>
             <div
               id="drop"
               onDragOver={(e) => {
@@ -304,7 +305,7 @@ export function FileDesk() {
                 const files = [...e.dataTransfer.files];
                 if (!locked && files.length) void act(() => send(files));
               }}
-              className={`rounded-lg border-2 border-dashed text-center ${some ? "flex flex-col items-center justify-center gap-1.5 px-2 py-2" : "space-y-2 px-4 py-5"} ${over ? "border-brand bg-brand-soft" : "border-neutral-300"}`}
+              className={`rounded-lg border-2 border-dashed text-center ${some ? "flex flex-col items-center justify-center gap-1.5 px-2 py-2 sm:order-last" : "space-y-2 px-4 py-5"} ${over ? "border-brand bg-brand-soft" : "border-neutral-300"}`}
             >
               <p>{over ? "ここで離すと渡します" : some ? "ここにドラッグして追加" : "ここにファイルをドラッグするか、ボタンで選んでください"}</p>
               <label className={`${main} inline-block focus-within:outline-3 ${locked ? "opacity-50" : "cursor-pointer"}`}>

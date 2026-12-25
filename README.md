@@ -84,16 +84,18 @@ npm run dev            # http://localhost:3000
 | `MODEL_CONTEXT` | モデルの文脈の長さ（トークン数）。`build` のときに指定する | `opencode.json` のまま |
 | `LIMIT` | 同時に使える人数。`start` のときに指定する | 4 |
 | `IDLE` | 使わないまま消すまでの秒数。`web` のときに指定する | 3600 |
+| `AWAY` | 画面が閉じられたとみなすまでの秒数。まだ依頼していなければ、ここで消す。依頼したあとのものは、満員で始められない人がいて、この 3 倍がたち、受け取っていない結果がないときだけ消す。`web` のときに指定する | 300 |
 
 イメージの作成にプロキシが必要なら、`~/.config/filedesk/env` に `PROXY=http://ホスト:ポート` と書く。
 
-Web アプリが読む環境変数は `FILEDESK_HOSTS`（受け付ける接続先の名前。`,` 区切り）、`FILEDESK_IDLE`、`FILEDESK_RUN_DIR`。
+Web アプリが読む環境変数は `FILEDESK_HOSTS`（受け付ける接続先の名前。`,` 区切り）、`FILEDESK_IDLE`、`FILEDESK_AWAY`、`FILEDESK_RUN_DIR`。
 
 ## 確かめる
 
 ```bash
 npx --no-install next typegen && npx --no-install tsc --noEmit
 npm run lint
+node runtime/tests/tidy-check.mjs   # 閉じられた作業環境の片付け。コンテナは使わない。同じフォルダの開発サーバは先に止める
 ```
 
 `start` と `web` のあと、利用中の人がいないときに次を動かす。`web-check.py` には openpyxl が必要。
