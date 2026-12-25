@@ -6,7 +6,7 @@
 manager.py call メソッド パス [JSON] で、同じ窓口を手で呼べる（確認用）"""
 import http.client, http.server, json, os, re, secrets, shutil, socket, socketserver, sys, threading, time, urllib.parse
 BASE = "/run/qwen"; SOCK = BASE + "/manager.sock"; WS = BASE + "/ws"; GUARD = BASE + "/guard.ok"; WEB = 1500
-IMAGE = os.environ.get("IMAGE", "qwen-workspace:dev"); RELAY = os.environ.get("RELAY", "192.168.65.254:8110"); NET = os.environ.get("NET", "filedesk"); LIMIT = int(os.environ.get("LIMIT", "4"))
+IMAGE = os.environ.get("IMAGE", "qwen-workspace:dev"); RELAY = os.environ.get("RELAY", "192.168.5.2:8110"); NET = os.environ.get("NET", "bridge"); LIMIT = int(os.environ.get("LIMIT", "4"))
 OWNER = re.compile(r"[a-z0-9][a-z0-9._@-]{0,63}"); ID = re.compile(r"[0-9a-f]{16}"); LOCK = threading.Lock(); GiB = 1 << 30
 class Unix(http.client.HTTPConnection):
     def __init__(s, path, timeout=60): super().__init__("localhost", timeout=timeout); s.path = path

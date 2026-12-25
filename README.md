@@ -19,18 +19,30 @@
                        └─ 作業環境（OpenCode、LibreOffice、Python）─ 中継 ─ AI サーバー
 ```
 
-Web アプリ、管理役、作業環境は、Docker Desktop のコンテナとして動き、互いにソケットファイルでつながる。管理役は Docker を操作できるため、乗っ取られると、同じ Docker Desktop にあるほかのコンテナやデータも操作される。通信の規則は専用のネットワーク `filedesk` と `filedesk-web` だけに効き、ほかのコンテナの通信には影響しない。
+Web アプリ、管理役、作業環境は、コンテナとして動き、互いにソケットファイルでつながる。コンテナを動かす場所は、次のどちらかを使う。
+
+| | Colima（本番向け） | Docker Desktop（開発向け） |
+|---|---|---|
+| 仮想マシン | ファイルデスク専用 | ほかの用途のコンテナと共用 |
+| 通信の規則 | 仮想マシンのすべてのコンテナに効く | 専用のネットワーク `filedesk` と `filedesk-web` だけに効く |
+| 管理役が乗っ取られたとき | 専用の仮想マシンの中に限られる | ほかのコンテナやデータも操作される |
+
+管理役は Docker を操作できるため、社内で使うときは、ほかの用途と共用しない Colima の仮想マシンで動かすこと。
 
 ## 必要なもの
 
 - Apple シリコンの Mac（作業環境のイメージは arm64 用）
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/)、Node.js 24、[Caddy](https://caddyserver.com/)（中継の例を使う場合）
+- [Colima](https://github.com/abiosoft/colima) と Docker CLI、または [Docker Desktop](https://www.docker.com/products/docker-desktop/)
+- Node.js 24、[Caddy](https://caddyserver.com/)（中継の例を使う場合）
 - OpenAI 互換の API（`/v1/chat/completions`）を持ち、ツール呼び出しに対応した AI サーバー
 
 ## 動かす
 
 ```bash
-# 1. Docker Desktop を起動する（作業環境は1つにつき最大4GB を使う。メモリの割り当てに合わせて、下の LIMIT で人数を絞る）
+# 1. コンテナを動かす場所を用意する（作業環境は1つにつき最大4GB を使う。メモリに合わせて、下の LIMIT で人数を絞る）
+#    Colima: 専用の仮想マシンを作る（CPU とメモリは Mac に合わせる）
+colima start -p filedesk --cpu 4 --memory 16 --disk 60 --mount none --activate=false
+#    Docker Desktop: 起動するだけでよい
 open -a Docker
 
 # 2. AI サーバーへの中継を動かす（動かしたままにする）
@@ -42,7 +54,9 @@ runtime/run.sh start   # 通信の規則と管理役
 runtime/run.sh web     # http://127.0.0.1:8120
 ```
 
-止めるときは `runtime/run.sh stop`。`start` や `web` をやり直すと、利用中の作業環境は使えなくなる。Docker Desktop を再起動したときは、`start` からやり直す。
+専用の仮想マシン（`~/.colima/filedesk`）があれば Colima、なければ Docker Desktop を使う。`start` のときに、どちらを使うかが表示される。両方あるときに Docker Desktop を使うには、すべてのコマンドに `FILEDESK_RUNTIME=desktop` を付ける。
+
+止めるときは `runtime/run.sh stop`。`start` や `web` をやり直すと、利用中の作業環境は使えなくなる。仮想マシンや Docker Desktop を再起動したときは、`start` からやり直す。
 
 使っている AI の名前と接続の状態は、始めたあとの画面の下に出る。モデルのその他の設定は `runtime/workspace/opencode.json` で変える。
 
@@ -62,7 +76,9 @@ npm run dev            # http://localhost:3000
 
 | 名前 | 内容 | 指定しないとき |
 |---|---|---|
-| `FILEDESK_RELAY` | コンテナから見た中継の `IPアドレス:ポート` | `192.168.65.254:8110`（Docker Desktop から見た Mac） |
+| `FILEDESK_RUNTIME` | コンテナを動かす場所。`colima` か `desktop`（`npm run dev` と試験でも使う） | 専用の仮想マシンがあれば `colima`、なければ `desktop` |
+| `FILEDESK_PROFILE` | Colima の仮想マシンの名前（`npm run dev` と試験でも使う） | `filedesk` |
+| `FILEDESK_RELAY` | コンテナから見た中継の `IPアドレス:ポート` | Colima は `192.168.5.2:8110`、Docker Desktop は `192.168.65.254:8110`（どちらもコンテナから見た Mac） |
 | `MODEL_ID` | AI サーバーでのモデルの名前。`build` のときに指定する | `opencode.json` のまま |
 | `MODEL_NAME` | 画面に出すモデルの名前。`build` のときに指定する | `MODEL_ID` と同じ |
 | `MODEL_CONTEXT` | モデルの文脈の長さ（トークン数）。`build` のときに指定する | `opencode.json` のまま |
@@ -92,7 +108,9 @@ python3 tests/web-check.py                             # Web アプリの全体
 ./run.sh down test
 ```
 
-モデルごとの結果の比較は [docs/model-check.md](docs/model-check.md) に残す。
+`isolation-check.py` の、仮想マシンのファイルに目印が残らないことの確認は、Colima でだけ行う。
+
+AI の答えの正しさは、[検証問題](bench/README.md)で調べる。Gemma 4 12B での検証の記録は [docs/model-check.md](docs/model-check.md) にある。
 
 ## 主なファイル
 
@@ -103,6 +121,7 @@ python3 tests/web-check.py                             # Web アプリの全体
 - `runtime/manager/`: 管理役
 - `runtime/workspace/`: 作業環境。`xl` は Excel の道具、`AGENTS.md` は AI への指示
 - `runtime/relay/`: AI サーバーへの中継の例
+- `bench/`: 検証問題と自動採点（開発用。本番のイメージには入らない）
 
 ## ライセンス
 

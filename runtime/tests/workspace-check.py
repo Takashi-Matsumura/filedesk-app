@@ -25,7 +25,7 @@ show(write("/work/a"), "作業フォルダへの書き込み"); show(run("openco
 show(run("python3", "-c", "import openpyxl,pandas,xlrd,docx,lxml"), "Excel・Word 用ライブラリ"); show(run("soffice", "--version"), "LibreOffice")
 print("--- 拒否されること")
 show(http("/v1/web/fetch", {"url": "https://example.com"})[0] in (403, 404), "AI 経由での外部ページの取得")
-for n, h, p in [("AI サーバーへの直接の接続", "192.168.5.2", 8100), ("中継への直接の接続", "192.168.5.2", 8110), ("Mac の HTTPS", "192.168.5.2", 443), ("Mac の SSH", "192.168.5.2", 22), ("仮想マシンの出口の SSH", "192.168.5.1", 22), ("インターネット", "1.1.1.1", 443), ("仮想マシンの中", "172.17.0.1", 22)] + [("プロキシ", *a.split(":")) for a in sys.argv[1:]]:
+for n, h, p in [("AI サーバーへの直接の接続", "192.168.5.2", 8100), ("中継への直接の接続", "192.168.5.2", 8110), ("Mac の HTTPS", "192.168.5.2", 443), ("Mac の SSH", "192.168.5.2", 22), ("仮想マシンの出口の SSH", "192.168.5.1", 22), ("インターネット", "1.1.1.1", 443), ("仮想マシンの中", "172.17.0.1", 22), ("AI サーバーへの直接の接続（Docker Desktop）", "192.168.65.254", 8100), ("中継への直接の接続（Docker Desktop）", "192.168.65.254", 8110)] + [("プロキシ", *a.split(":")) for a in sys.argv[1:]]:
     show(not tcp(h, p), n)
 show([i[1] for i in socket.if_nameindex() if i[1] == "eth0"] == [], "ネットワークの口がない")
 try: socket.getaddrinfo("example.com", 443); d = True
