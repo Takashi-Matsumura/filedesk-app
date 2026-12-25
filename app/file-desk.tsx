@@ -856,7 +856,7 @@ function TurnView({ turn, busy, files, locked, onPreview, onReceive, onReceiveAl
                 )}
               </div>
             </details>
-            {now && <Peek name={now.name} rev={now.rev} note={now.note} onOpen={() => onPreview(now.name)} />}
+            {now && <Peek name={now.name} rev={now.rev} note={now.note} fresh={now.status === "新規"} acted={now.note === "操作中"} onOpen={() => onPreview(now.name)} />}
           </div>
         )}
       </div>
