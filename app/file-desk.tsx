@@ -202,6 +202,7 @@ export function FileDesk() {
   /** 作られた・変わったのに、まだ受け取っていないファイル */
   const waiting = state?.files.filter((f) => f.ok && f.status !== "元のまま" && !f.got) ?? [];
   const lost = waiting.length ? `まだ受け取っていない結果があります: ${waiting.map((f) => f.name).join("、")}` : "";
+  const some = !!state?.files.length;
   const soon = !!state && !busy && state.left <= SOON;
   const locked = working || busy || !state?.ready;
   const notice = useNotice(state ? busy : undefined, state?.job.messages.at(-1)?.who === "system");
@@ -285,78 +286,84 @@ export function FileDesk() {
       {state && (
         <main>
           <h2 className="mt-6 mb-2 text-lg font-bold">1. ファイル</h2>
-          <div
-            id="drop"
-            onDragOver={(e) => {
-              e.preventDefault();
-              e.dataTransfer.dropEffect = locked ? "none" : "copy";
-              setOver(!locked);
-            }}
-            onDragLeave={(e) => {
-              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false);
-            }}
-            onDrop={(e) => {
-              e.preventDefault();
-              setOver(false);
-              const files = [...e.dataTransfer.files];
-              if (!locked && files.length) void act(() => send(files));
-            }}
-            className={`rounded-lg border-2 border-dashed px-4 text-center ${state.files.length ? "flex flex-wrap items-center justify-center gap-x-4 gap-y-1 py-2.5" : "space-y-2 py-5"} ${over ? "border-brand bg-brand-soft" : "border-neutral-300"}`}
-          >
-            <p>{over ? "ここで離すと、ファイルを渡します" : state.files.length ? "追加するファイルをここにドラッグするか、" : "ここにファイルをドラッグするか、ボタンで選んでください"}</p>
-            <label className={`${main} inline-block focus-within:outline-3 ${locked ? "opacity-50" : "cursor-pointer"}`}>
-              ファイルを選ぶ
-              <input
-                id="file"
-                type="file"
-                multiple
-                accept={ACCEPT.map((x) => `.${x}`).join(",")}
-                className="sr-only"
-                disabled={locked}
-                onChange={(e) => {
-                  const files = [...(e.target.files ?? [])];
-                  e.target.value = "";
-                  void act(() => send(files));
-                }}
-              />
-            </label>
-            <p role="status" className={`text-sm break-all text-neutral-600 ${state.files.length ? "w-full" : ""}`}>
-              {sending || "Excel、Word、PowerPoint、PDF、CSV、テキスト（1つ 20MB まで。複数まとめて渡せます）"}
-            </p>
+          {/* ファイルがあるときは、左に渡す場所、右に一覧を並べる。狭い画面では上下にする */}
+          <div className={some ? "grid gap-x-6 gap-y-3 sm:grid-cols-[13rem_minmax(0,1fr)]" : ""}>
+            <div
+              id="drop"
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = locked ? "none" : "copy";
+                setOver(!locked);
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                setOver(false);
+                const files = [...e.dataTransfer.files];
+                if (!locked && files.length) void act(() => send(files));
+              }}
+              className={`rounded-lg border-2 border-dashed text-center ${some ? "flex flex-col items-center justify-center gap-1.5 px-2 py-2" : "space-y-2 px-4 py-5"} ${over ? "border-brand bg-brand-soft" : "border-neutral-300"}`}
+            >
+              <p>{over ? "ここで離すと渡します" : some ? "ここにドラッグして追加" : "ここにファイルをドラッグするか、ボタンで選んでください"}</p>
+              <label className={`${main} inline-block focus-within:outline-3 ${locked ? "opacity-50" : "cursor-pointer"}`}>
+                ファイルを選ぶ
+                <input
+                  id="file"
+                  type="file"
+                  multiple
+                  accept={ACCEPT.map((x) => `.${x}`).join(",")}
+                  className="sr-only"
+                  disabled={locked}
+                  onChange={(e) => {
+                    const files = [...(e.target.files ?? [])];
+                    e.target.value = "";
+                    void act(() => send(files));
+                  }}
+                />
+              </label>
+              <p role="status" className={`text-neutral-600 ${some ? "text-xs leading-5" : "text-sm"} ${sending ? "break-all" : ""}`}>
+                {sending || (some ? "1つ 20MB まで。複数も可" : "Excel、Word、PowerPoint、PDF、CSV、テキスト（1つ 20MB まで。複数まとめて渡せます）")}
+              </p>
+            </div>
+            {some && (
+              // 多いときは、この中だけを動かす。下の余白は、最後の行の説明（Tip）が隠れないようにするため
+              <ul id="files" className={state.files.length > 5 ? "max-h-84 overflow-y-auto pb-8" : ""}>
+                {state.files.map((f) => (
+                  <li key={f.name} className="flex items-center gap-3 border-b border-neutral-200 py-1.5">
+                    <div className="min-w-0 flex-1">
+                      <p className="leading-6 break-all">{f.name}</p>
+                      <p className="flex flex-wrap gap-x-3 text-sm leading-5 text-neutral-600">
+                        <span className={f.status === "元のまま" ? "" : "font-bold text-brand"}>{f.status}</span>
+                        {f.status !== "元のまま" && f.got && <span>受け取り済み</span>}
+                        {f.label && <span>ラベル: {f.label}</span>}
+                        <span className="whitespace-nowrap">{Math.ceil(f.size / 1024)} KB</span>
+                      </p>
+                    </div>
+                    <div className="shrink-0 whitespace-nowrap">
+                      <IconButton icon="eye" label="中身を見る" about={f.name} disabled={!state.ready || !f.ok || !previewable(f.name)} onClick={() => setPreview(f.name)} />
+                      <IconButton icon="download" label="受け取る" about={f.name} disabled={locked || !f.ok} onClick={() => act(() => receive(f.name))} />
+                      <IconButton
+                        icon="swap"
+                        label={f.status === "新規" ? "差し替えられるのは、渡したファイルだけです" : "別のファイルに差し替える"}
+                        about={f.name}
+                        disabled={locked || f.status === "新規"}
+                        onClick={() => {
+                          const input = document.createElement("input");
+                          input.type = "file";
+                          input.accept = `.${extension(f.name)}`;
+                          input.onchange = () => input.files?.[0] && swap(f, input.files[0]);
+                          input.click();
+                        }}
+                      />
+                      <IconButton icon="trash" label="このファイルを消す" about={f.name} disabled={locked} onClick={() => askDelete(f)} />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
-          <table className="mt-3 w-full">
-            <tbody id="files">
-              {state.files.map((f) => (
-                <tr key={f.name} className="border-b border-neutral-200">
-                  <td className="py-2 break-all">{f.name}</td>
-                  <td className={`px-2 whitespace-nowrap ${f.status === "元のまま" ? "" : "font-bold text-brand"}`}>
-                    {f.status}
-                    {f.status !== "元のまま" && f.got && <span className="block text-xs leading-4 font-normal text-neutral-600">受け取り済み</span>}
-                  </td>
-                  <td className="px-2 text-sm sm:text-base">{f.label && `ラベル: ${f.label}`}</td>
-                  <td className="hidden px-2 text-right sm:table-cell whitespace-nowrap">{Math.ceil(f.size / 1024)} KB</td>
-                  <td className="py-1.5 text-right whitespace-nowrap">
-                    <IconButton icon="eye" label="中身を見る" about={f.name} disabled={!state.ready || !f.ok || !previewable(f.name)} onClick={() => setPreview(f.name)} />
-                    <IconButton icon="download" label="受け取る" about={f.name} disabled={locked || !f.ok} onClick={() => act(() => receive(f.name))} />
-                    <IconButton
-                      icon="swap"
-                      label={f.status === "新規" ? "差し替えられるのは、渡したファイルだけです" : "別のファイルに差し替える"}
-                      about={f.name}
-                      disabled={locked || f.status === "新規"}
-                      onClick={() => {
-                        const input = document.createElement("input");
-                        input.type = "file";
-                        input.accept = `.${extension(f.name)}`;
-                        input.onchange = () => input.files?.[0] && swap(f, input.files[0]);
-                        input.click();
-                      }}
-                    />
-                    <IconButton icon="trash" label="このファイルを消す" about={f.name} disabled={locked} onClick={() => askDelete(f)} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
 
           {/* 答えが短くても、依頼の欄を画面の上まで動かせる高さにする */}
           <section className={state.job.messages.length ? "min-h-[calc(100dvh-7rem)]" : ""}>
