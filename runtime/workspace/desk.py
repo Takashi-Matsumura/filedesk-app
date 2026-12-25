@@ -76,6 +76,19 @@ def books():
             try: o[f["name"]] = hashlib.sha256(read(f["name"])).digest()
             except Fail: pass   # 大きすぎるもの、途中で消えたもの
     return o
+def calc(n, dst):
+    """xl calc を動かし、（終了コード、出力）を返す。中断や時間切れのときに、計算ソフトごと止められるようにする"""
+    p = subprocess.Popen(["xl", "calc", f"{W}/{n}", dst], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    with L: run["p"] = p; late = run["stopped"]
+    try:
+        if late: raise subprocess.TimeoutExpired("xl", 0)
+        out = p.communicate(timeout=200)[0]; return p.returncode, out
+    except subprocess.TimeoutExpired:
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError: pass
+        p.communicate(); raise
+    finally:
+        with L: run["p"] = None
 def finish(before):
     """この依頼で作られた・変わった Excel に、計算結果を入れる。AI が忘れても、開いたときに数字が空にならないようにする。利用者に知らせることを返す"""
     notes = []; tmp = W + "/.calc-result"
@@ -83,24 +96,27 @@ def finish(before):
         if before.get(n) == h or run["stopped"]: continue
         with L: J["doing"] = "数式を計算しています"; C["last"] = time.monotonic()
         try:
-            x = subprocess.run(["xl", "calc", f"{W}/{n}", tmp], capture_output=True, text=True, timeout=200); out = x.stdout
-            if x.returncode == 0:
+            code, out = calc(n, tmp)
+            if run["stopped"]: break
+            if code == 0:
                 if hashlib.sha256(open(tmp, "rb").read()).digest() != h: os.replace(tmp, f"{W}/{n}")
             # エラーのときは書き込まない。計算ソフトが知らない関数のエラーを、ファイルに残さないため
-            elif x.returncode == 1 and (m := re.search(r"エラー \d+件: ([^。\n]*)", out)): notes.append(f"「{n}」の数式にエラーがあります。Excel で開いて確かめてください: {m[1][:300]}")
+            elif code == 1 and (m := re.search(r"エラー \d+件: ([^。\n]*)", out)): notes.append(f"「{n}」の数式にエラーがあります。Excel で開いて確かめてください: {m[1][:300]}")
             else: notes.append(f"「{n}」の数式を計算できませんでした。Excel で開いて確かめてください")
             if "【要確認】" in out: notes.append(f"「{n}」に、合計の範囲がそろっていない数式があります。合計が正しいか確かめてください:" + "".join("\n・" + l.strip() for l in out.split("【要確認】", 1)[1].split("\n")[1:] if l.strip())[:1500])
-        except (OSError, subprocess.SubprocessError) as e: print("失敗:", repr(e)); notes.append(f"「{n}」の数式を計算できませんでした。Excel で開いて確かめてください")
+        except (OSError, subprocess.SubprocessError) as e:
+            if run["stopped"]: break
+            print("失敗:", repr(e)); notes.append(f"「{n}」の数式を計算できませんでした。Excel で開いて確かめてください")
         finally:
             if os.path.exists(tmp): os.unlink(tmp)
         with L: J["messages"].append({"who": "step", "text": "数式の計算（自動）", "at": int(time.monotonic() - C["start"])})
     return notes
 def work(text, head):
     a = ["opencode", "run", "--server", "http://%s:%d" % OC, "--auto", "--format", "json"] + (["--session", run["sid"]] if run["sid"] else []) + [head + text]   # 先頭に文字を付け、依頼文がオプションと解釈されないようにする
-    said = False; notes = []
+    said = False; notes = []; t = threading.Timer(LIMIT, stop)   # 上限には、終わったあとの計算も含める
     try:
         before = books()
-        p = subprocess.Popen(a, cwd=W, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True); run["p"] = p; t = threading.Timer(LIMIT, stop); t.start()
+        p = subprocess.Popen(a, cwd=W, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True); run["p"] = p; t.start()
         for l in p.stdout:
             try: e = json.loads(l)
             except ValueError: continue
@@ -108,8 +124,9 @@ def work(text, head):
             with L:
                 if e.get("type") == "tool_use": J["steps"] += 1; J["doing"] = DOING.get(q.get("tool"), "作業しています"); J["messages"].append({"who": "step", "text": did(q), "at": int(time.monotonic() - C["start"])})
                 elif e.get("type") == "text" and q.get("text", "").strip(): J["messages"].append({"who": "agent", "text": q["text"][:20000]}); said = True
-        p.wait(); t.cancel(); run["p"] = None; notes = finish(before)
+        p.wait(); run["p"] = None; notes = finish(before)
     except Exception as e: print("失敗:", repr(e))
+    finally: t.cancel()
     with L:
         if run["stopped"]: J["messages"].append({"who": "system", "text": "作業を中断しました。途中のファイルが残っていることがあります。"})
         elif not said: J["messages"].append({"who": "system", "text": "答えが返りませんでした。もう一度依頼してください。"})

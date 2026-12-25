@@ -2,18 +2,21 @@
 # 作業環境の準備と、手での確認。作る・消すは管理役（manager/）に頼む
 #   run.sh build [種類] | start | web | stop | list | up 名前 | exec 名前 コマンド… | down 名前
 set -euo pipefail; cd "$(dirname "$0")"
-RELAY="${FILEDESK_RELAY:-192.168.65.254:8110}"; NET=filedesk; BR=br-filedesk   # AI への中継（コンテナから見た IP アドレス:ポート。192.168.65.254 は Docker Desktop から見た Mac）と、作業環境専用のネットワーク
+RELAY="${FILEDESK_RELAY:-192.168.65.254:8110}"; NET=filedesk; BR=br-filedesk; WNET=filedesk-web; WBR=br-filedesk-web   # AI への中継（コンテナから見た IP アドレス:ポート。192.168.65.254 は Docker Desktop から見た Mac）と、作業環境専用・Web アプリ専用のネットワーク
 [[ "$RELAY" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$ ]] || { echo "FILEDESK_RELAY の形が正しくありません" >&2; exit 1; }
 export DOCKER_HOST="unix://$HOME/.docker/run/docker.sock" DOCKER_CONFIG="$HOME/.config/filedesk/docker"; mkdir -p "$DOCKER_CONFIG"
 [ -e "$DOCKER_CONFIG/config.json" ] || echo '{"cliPluginsExtraDirs":["/Applications/Docker.app/Contents/Resources/cli-plugins"]}' > "$DOCKER_CONFIG/config.json"   # イメージの作成に使う buildx の場所
 I=qwen-workspace:dev; MI=qwen-manager:dev; M=qw-manager; AI=filedesk-app:dev; A=qw-web; APP=..   # Web アプリ（Next.js）は1つ上のフォルダ
 # プロキシが必要な環境では、~/.config/filedesk/env に PROXY=http://… の形で書く（イメージの作成だけに使う）
 PX="$(sed -n "s/^PROXY=//p" "$HOME/.config/filedesk/env" 2>/dev/null || true)"
-# 作業環境から出られる通信先を、AI への中継だけにする。規則は専用のネットワーク（$NET）だけに効かせ、同じ Docker Desktop で動くほかのコンテナの通信は変えない
+# 作業環境から出られる通信先を、AI への中継だけにする。Web アプリからは、どこへもつなげない（受けた接続への返事だけ）。規則は専用のネットワーク（$NET と $WNET）だけに効かせ、同じ Docker Desktop で動くほかのコンテナの通信は変えない
 # 規則は仮想マシンの中に入れるので、このときだけ特権のあるコンテナを使う
+net() {   # 名前 ブリッジの名前
+  docker network inspect "$1" >/dev/null 2>&1 || docker network create -o com.docker.network.bridge.name="$2" -o com.docker.network.bridge.enable_icc=false "$1" >/dev/null
+  [ "$(docker network inspect -f '{{index .Options "com.docker.network.bridge.name"}}' "$1")" = "$2" ] || { echo "ネットワーク $1 の設定が違います。docker network rm $1 のあと、やり直してください" >&2; exit 1; }
+}
 guard() {
-  docker network inspect "$NET" >/dev/null 2>&1 || docker network create -o com.docker.network.bridge.name="$BR" -o com.docker.network.bridge.enable_icc=false "$NET" >/dev/null
-  [ "$(docker network inspect -f '{{index .Options "com.docker.network.bridge.name"}}' "$NET")" = "$BR" ] || { echo "ネットワーク $NET の設定が違います。docker network rm $NET のあと、やり直してください" >&2; exit 1; }
+  net "$NET" "$BR"; net "$WNET" "$WBR"
   docker run --rm --privileged --pid=host --network none -v /run/qwen:/run/qwen --entrypoint sh "$MI" -c '
   set -e; rm -f /run/qwen/guard.ok; nsenter -t 1 -m -n sh -c "$1"; touch /run/qwen/guard.ok' sh '
   set -e; iptables -N QWEN 2>/dev/null || iptables -F QWEN
@@ -24,7 +27,8 @@ guard() {
   iptables -N QWENIN 2>/dev/null || iptables -F QWENIN
   iptables -A QWENIN -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
   iptables -A QWENIN -j REJECT
-  iptables -C INPUT -i '"$BR"' -j QWENIN 2>/dev/null || iptables -I INPUT -i '"$BR"' -j QWENIN' </dev/null; }   # guard.ok はメモリ上。Docker Desktop が再起動すると消え、規則がないまま作業環境を作れないようにする
+  iptables -C DOCKER-USER -i '"$WBR"' -j QWENIN 2>/dev/null || iptables -I DOCKER-USER -i '"$WBR"' -j QWENIN
+  for i in '"$BR $WBR"'; do iptables -C INPUT -i $i -j QWENIN 2>/dev/null || iptables -I INPUT -i $i -j QWENIN; done' </dev/null; }   # guard.ok はメモリ上。Docker Desktop が再起動すると消え、規則がないまま作業環境を作れないようにする
 call() { docker exec "$M" python3 -I /opt/manager.py call "$@"; }
 find_id() { docker ps -a -f "label=qwen.owner=$1" -f label=qwen.role=work --format '{{.Label "qwen.id"}}'; }
 c="${1:-}"; T="${2:-}"
@@ -44,8 +48,9 @@ start)
     --log-opt max-size=1m --log-opt max-file=3 --restart no -e RELAY="$RELAY" -e NET="$NET" ${LIMIT:+-e LIMIT=$LIMIT} -v /run/qwen:/run/qwen -v /var/run/docker.sock:/var/run/docker.sock "$MI" >/dev/null
   for i in $(seq 50); do call GET /workspaces >/dev/null 2>&1 && break; [ "$i" = 50 ] && { docker logs "$M" >&2; exit 1; }; sleep 0.2; done ;;
 web)   # Web アプリ。この Mac の 127.0.0.1:8120 だけで待ち受ける
+  docker exec "$M" test -e /run/qwen/guard.ok 2>/dev/null || { echo "通信先を絞る規則が入っていません。先に run.sh start を実行してください" >&2; exit 1; }
   docker rm -f "$A" >/dev/null 2>&1 || true
-  docker run -d --name "$A" --user 1700:1500 -p 127.0.0.1:8120:8120 --read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m --memory-swap 512m --pids-limit 200 \
+  docker run -d --name "$A" --network "$WNET" --user 1700:1500 -p 127.0.0.1:8120:8120 --read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m --memory-swap 512m --pids-limit 200 \
     --log-opt max-size=1m --log-opt max-file=3 --restart no -v /run/qwen:/run/qwen:ro ${IDLE:+-e FILEDESK_IDLE=$IDLE} "$AI" >/dev/null ;;
 stop) docker rm -f "$A" "$M" >/dev/null 2>&1 || true ;;
 list) call GET /workspaces ;;
