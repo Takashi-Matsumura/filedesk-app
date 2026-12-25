@@ -27,6 +27,8 @@ export function FileDesk() {
   const [sending, setSending] = useState("");
   const [preview, setPreview] = useState("");
   const [over, setOver] = useState(false);
+  /** ファイルの欄を開いているか。1つもないときと、渡している間は、これに関係なく開く */
+  const [open, setOpen] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const place = useRef<HTMLHeadingElement>(null);
   /** 依頼の欄、進み具合、いちばん新しい答えは続けて並んでいるので、ここを上に合わせればまとめて見える */
@@ -141,6 +143,7 @@ export function FileDesk() {
     }
     setSending("");
     await refresh();
+    if (!replace && !bad.length) setOpen(false); // 渡し終えたら畳み、依頼の欄を上に出す
     if (same.length)
       setQuestion({
         text: `同じ名前のファイルがあります。新しいものに差し替えますか？ いまの中身は消えます。\n${same.map((f) => `・${f.name}`).join("\n")}`,
@@ -253,6 +256,10 @@ export function FileDesk() {
   const waiting = state?.files.filter((f) => f.ok && f.status !== "元のまま" && !f.got) ?? [];
   const lost = waiting.length ? `まだ受け取っていない結果があります: ${waiting.map((f) => f.name).join("、")}` : "";
   const some = !!state?.files.length;
+  const shown = open || !some || !!sending;
+  /** 畳んでいても分かるように、見出しに出す個数。AI が作ったものは分けて数える */
+  const made = state?.files.filter((f) => f.status === "新規").length ?? 0;
+  const given = (state?.files.length ?? 0) - made;
   const soon = !!state && !busy && state.left <= SOON;
   const locked = working || busy || !state?.ready;
   const notice = useNotice(state ? busy : undefined, state?.job.messages.at(-1)?.who === "system");
@@ -336,94 +343,139 @@ export function FileDesk() {
 
       {state && (
         <main>
-          <h2 className="mt-6 mb-2 text-lg font-bold">1. ファイル</h2>
-          {/* ファイルがあるときは、左に一覧、右に渡す場所を並べる。狭い画面では上下にする */}
-          <div className={some ? "grid gap-x-6 gap-y-3 sm:grid-cols-[minmax(0,1fr)_13rem]" : ""}>
-            <div
-              id="drop"
-              onDragOver={(e) => {
-                e.preventDefault();
-                e.dataTransfer.dropEffect = locked ? "none" : "copy";
-                setOver(!locked);
-              }}
-              onDragLeave={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false);
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                setOver(false);
-                const files = [...e.dataTransfer.files];
-                if (!locked && files.length) void act(() => send(files));
-              }}
-              className={`rounded-lg border-2 border-dashed text-center ${some ? "flex flex-col items-center justify-center gap-1.5 px-2 py-2 sm:order-last" : "space-y-2 px-4 py-5"} ${over ? "border-brand bg-brand-soft" : "border-neutral-300"}`}
-            >
-              <p>{over ? "ここで離すと渡します" : some ? "ここにドラッグして追加" : "ここにファイルをドラッグするか、ボタンで選んでください"}</p>
-              <label className={`${main} inline-block focus-within:outline-3 ${locked ? "opacity-50" : "cursor-pointer"}`}>
-                ファイルを選ぶ
-                <input
-                  id="file"
-                  type="file"
-                  multiple
-                  accept={ACCEPT.map((x) => `.${x}`).join(",")}
-                  className="sr-only"
-                  disabled={locked}
-                  onChange={(e) => {
-                    const files = [...(e.target.files ?? [])];
-                    e.target.value = "";
-                    void act(() => send(files));
-                  }}
-                />
-              </label>
-              <p role="status" className={`text-neutral-600 ${some ? "text-xs leading-5" : "text-sm"} ${sending ? "break-all" : ""}`}>
-                {sending || (some ? "1つ 20MB まで。複数も可" : "Excel、Word、PowerPoint、PDF、CSV、テキスト（1つ 20MB まで。複数まとめて渡せます）")}
-              </p>
+          {/* 畳んでいても、見出しの上に落とせば渡せる */}
+          <section
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = locked ? "none" : "copy";
+              setOver(!locked);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setOver(false);
+              const files = [...e.dataTransfer.files];
+              if (!locked && files.length) void act(() => send(files));
+            }}
+          >
+            <h2 className="mt-6 mb-2 text-lg font-bold">
+              {some ? (
+                <button
+                  id="fold"
+                  type="button"
+                  aria-expanded={shown}
+                  aria-controls="file-area"
+                  onClick={() => setOpen(!open)}
+                  className={`flex w-full flex-wrap items-center gap-x-3 rounded-md border px-3 py-1.5 text-left ${over && !shown ? "border-dashed border-brand bg-brand-soft" : "border-neutral-200 hover:bg-brand-soft"}`}
+                >
+                  <svg
+                    aria-hidden
+                    viewBox="0 0 24 24"
+                    className={`size-4 shrink-0 ${shown ? "rotate-90" : ""}`}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={3}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M9 5l7 7-7 7" />
+                  </svg>
+                  <span>1. ファイル</span>
+                  {over && !shown ? (
+                    <span className="text-base font-normal">ここで離すと渡します</span>
+                  ) : (
+                    <span id="count" className="flex flex-wrap gap-x-3 text-base font-normal">
+                      <span>
+                        渡したファイル <strong className="text-brand">{given}個</strong>
+                      </span>
+                      {made > 0 && (
+                        <span>
+                          できたファイル <strong className="text-brand">{made}個</strong>
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </button>
+              ) : (
+                "1. ファイル"
+              )}
+            </h2>
+            {/* ファイルがあるときは、左に一覧、右に渡す場所を並べる。狭い画面では上下にする */}
+            <div id="file-area" hidden={!shown} className={!shown ? "hidden" : some ? "grid gap-x-6 gap-y-3 sm:grid-cols-[minmax(0,1fr)_13rem]" : ""}>
+              <div
+                id="drop"
+                className={`rounded-lg border-2 border-dashed text-center ${some ? "flex flex-col items-center justify-center gap-1.5 px-2 py-2 sm:order-last" : "space-y-2 px-4 py-5"} ${over ? "border-brand bg-brand-soft" : "border-neutral-300"}`}
+              >
+                <p>{over ? "ここで離すと渡します" : some ? "ここにドラッグして追加" : "ここにファイルをドラッグするか、ボタンで選んでください"}</p>
+                <label className={`${main} inline-block focus-within:outline-3 ${locked ? "opacity-50" : "cursor-pointer"}`}>
+                  ファイルを選ぶ
+                  <input
+                    id="file"
+                    type="file"
+                    multiple
+                    accept={ACCEPT.map((x) => `.${x}`).join(",")}
+                    className="sr-only"
+                    disabled={locked}
+                    onChange={(e) => {
+                      const files = [...(e.target.files ?? [])];
+                      e.target.value = "";
+                      void act(() => send(files));
+                    }}
+                  />
+                </label>
+                <p role="status" className={`text-neutral-600 ${some ? "text-xs leading-5" : "text-sm"} ${sending ? "break-all" : ""}`}>
+                  {sending || (some ? "1つ 20MB まで。複数も可" : "Excel、Word、PowerPoint、PDF、CSV、テキスト（1つ 20MB まで。複数まとめて渡せます）")}
+                </p>
+              </div>
+              {some && (
+                // 多いときは、この中だけを動かす。下の余白は、最後の行の説明（Tip）が隠れないようにするため
+                <ul id="files" className={state.files.length > 5 ? "max-h-84 overflow-y-auto pb-8" : ""}>
+                  {state.files.map((f) => (
+                    <li key={f.name} className="flex items-center gap-3 border-b border-neutral-200 py-1.5">
+                      <div className="min-w-0 flex-1">
+                        <button
+                          type="button"
+                          title="押すと、依頼文に名前が入ります"
+                          disabled={busy}
+                          onClick={() => insertName(f.name)}
+                          className="text-left leading-6 break-all enabled:hover:text-brand enabled:hover:underline"
+                        >
+                          {f.name}
+                        </button>
+                        <p className="flex flex-wrap gap-x-3 text-sm leading-5 text-neutral-600">
+                          <span className={f.status === "元のまま" ? "" : "font-bold text-brand"}>{f.status}</span>
+                          {f.status !== "元のまま" && f.got && <span>受け取り済み</span>}
+                          {f.label && <span>ラベル: {f.label}</span>}
+                          <span className="whitespace-nowrap">{Math.ceil(f.size / 1024)} KB</span>
+                        </p>
+                      </div>
+                      <div className="shrink-0 whitespace-nowrap">
+                        {f.status === "変更" && <IconButton icon="undo" label="渡したときの中身に戻す" about={f.name} disabled={locked} onClick={() => askRevert(f)} />}
+                        <IconButton icon="eye" label="中身を見る" about={f.name} disabled={!state.ready || !f.ok || !previewable(f.name)} onClick={() => setPreview(f.name)} />
+                        <IconButton icon="download" label="受け取る" about={f.name} disabled={locked || !f.ok} onClick={() => act(() => receive(f.name))} />
+                        <IconButton
+                          icon="swap"
+                          label={f.status === "新規" ? "差し替えられるのは、渡したファイルだけです" : "別のファイルに差し替える"}
+                          about={f.name}
+                          disabled={locked || f.status === "新規"}
+                          onClick={() => {
+                            const input = document.createElement("input");
+                            input.type = "file";
+                            input.accept = `.${extension(f.name)}`;
+                            input.onchange = () => input.files?.[0] && swap(f, input.files[0]);
+                            input.click();
+                          }}
+                        />
+                        <IconButton icon="trash" label="このファイルを消す" about={f.name} disabled={locked} onClick={() => askDelete(f)} />
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
-            {some && (
-              // 多いときは、この中だけを動かす。下の余白は、最後の行の説明（Tip）が隠れないようにするため
-              <ul id="files" className={state.files.length > 5 ? "max-h-84 overflow-y-auto pb-8" : ""}>
-                {state.files.map((f) => (
-                  <li key={f.name} className="flex items-center gap-3 border-b border-neutral-200 py-1.5">
-                    <div className="min-w-0 flex-1">
-                      <button
-                        type="button"
-                        title="押すと、依頼文に名前が入ります"
-                        disabled={busy}
-                        onClick={() => insertName(f.name)}
-                        className="text-left leading-6 break-all enabled:hover:text-brand enabled:hover:underline"
-                      >
-                        {f.name}
-                      </button>
-                      <p className="flex flex-wrap gap-x-3 text-sm leading-5 text-neutral-600">
-                        <span className={f.status === "元のまま" ? "" : "font-bold text-brand"}>{f.status}</span>
-                        {f.status !== "元のまま" && f.got && <span>受け取り済み</span>}
-                        {f.label && <span>ラベル: {f.label}</span>}
-                        <span className="whitespace-nowrap">{Math.ceil(f.size / 1024)} KB</span>
-                      </p>
-                    </div>
-                    <div className="shrink-0 whitespace-nowrap">
-                      {f.status === "変更" && <IconButton icon="undo" label="渡したときの中身に戻す" about={f.name} disabled={locked} onClick={() => askRevert(f)} />}
-                      <IconButton icon="eye" label="中身を見る" about={f.name} disabled={!state.ready || !f.ok || !previewable(f.name)} onClick={() => setPreview(f.name)} />
-                      <IconButton icon="download" label="受け取る" about={f.name} disabled={locked || !f.ok} onClick={() => act(() => receive(f.name))} />
-                      <IconButton
-                        icon="swap"
-                        label={f.status === "新規" ? "差し替えられるのは、渡したファイルだけです" : "別のファイルに差し替える"}
-                        about={f.name}
-                        disabled={locked || f.status === "新規"}
-                        onClick={() => {
-                          const input = document.createElement("input");
-                          input.type = "file";
-                          input.accept = `.${extension(f.name)}`;
-                          input.onchange = () => input.files?.[0] && swap(f, input.files[0]);
-                          input.click();
-                        }}
-                      />
-                      <IconButton icon="trash" label="このファイルを消す" about={f.name} disabled={locked} onClick={() => askDelete(f)} />
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
+          </section>
 
           {/* 答えが短くても、依頼の欄を画面の上まで動かせる高さにする */}
           <section className={state.job.messages.length ? "min-h-[calc(100dvh-7rem)]" : ""}>
