@@ -6,7 +6,7 @@
 manager.py call メソッド パス [JSON] で、同じ窓口を手で呼べる（確認用）"""
 import http.client, http.server, json, os, re, secrets, shutil, socket, socketserver, sys, threading, time, urllib.parse
 BASE = "/run/qwen"; SOCK = BASE + "/manager.sock"; WS = BASE + "/ws"; GUARD = BASE + "/guard.ok"; WEB = 1500
-IMAGE = os.environ.get("IMAGE", "qwen-workspace:dev"); RELAY = os.environ.get("RELAY", "192.168.5.2:8110"); LIMIT = int(os.environ.get("LIMIT", "4"))
+IMAGE = os.environ.get("IMAGE", "qwen-workspace:dev"); RELAY = os.environ.get("RELAY", "192.168.65.254:8110"); NET = os.environ.get("NET", "filedesk"); LIMIT = int(os.environ.get("LIMIT", "4"))
 OWNER = re.compile(r"[a-z0-9][a-z0-9._@-]{0,63}"); ID = re.compile(r"[0-9a-f]{16}"); LOCK = threading.Lock(); GiB = 1 << 30
 class Unix(http.client.HTTPConnection):
     def __init__(s, path, timeout=60): super().__init__("localhost", timeout=timeout); s.path = path
@@ -48,7 +48,7 @@ def create(owner):
             docker("POST", "/containers/create", {"Image": IMAGE, "User": user, "Labels": lab(role), "HostConfig": host, **k}, name=name); docker("POST", f"/containers/{name}/start")
         small = dict(Memory=128 << 20, MemorySwap=128 << 20, PidsLimit=200)
         # 中継への取り次ぎ。この小さなコンテナだけが通信でき、行き先は中継だけ（run.sh の規則で制限）
-        run(n + "-gate", "gate", "1000", hard(**small, Mounts=[vol(gate, "/run/gate")]), Entrypoint=["socat"], Cmd=["UNIX-LISTEN:/run/gate/gate.sock,fork,mode=600,unlink-early", "TCP:" + RELAY])
+        run(n + "-gate", "gate", "1000", hard(**small, NetworkMode=NET, Mounts=[vol(gate, "/run/gate")]), Entrypoint=["socat"], Cmd=["UNIX-LISTEN:/run/gate/gate.sock,fork,mode=600,unlink-early", "TCP:" + RELAY])
         run(n, "work", "1000", hard(NetworkMode="none", Memory=4 * GiB, MemorySwap=4 * GiB, NanoCpus=2 * 10**9, PidsLimit=512, Mounts=[vol(gate, "/run/gate", True), vol(api, "/run/api")],
             Tmpfs={"/work": "size=1g,uid=1000,mode=700", "/home/worker": "size=512m,uid=1000,mode=700", "/tmp": "size=1g,mode=1777"}), Hostname="work", Env=["OPENCODE_PASSWORD=" + pw])
         # Web アプリからの入口。作業環境が書ける場所を Web アプリに直接見せないため、間に置く

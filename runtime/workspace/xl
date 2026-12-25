@@ -1,18 +1,18 @@
 #!/usr/bin/python3
 """Excel の確認用ツール。
   xl info ファイル…          シート、数式、グラフ、マクロなどの有無を表示する
-  xl calc ファイル [保存先]   数式の計算結果を LibreOffice で求めてファイルに入れ、エラーを調べる
+  xl calc ファイル [保存先]   数式の計算結果を LibreOffice で求めてファイルに入れ、エラーと、合計の範囲が隣とそろっているかを調べる。入っている結果と同じなら、ファイルは変えない
   xl check 元 新             編集で失われたもの（グラフ、図形、ラベルなど）と、グラフや図形で隠れたセルがないかを調べる
   xl restore 元 新           openpyxl で保存して消えた図形と、変わったグラフの見た目とピボットテーブルを、元のファイルから新へ戻す
   xl move ファイル シート 列数 [行数]   シート上のグラフと図形を、右へ列数、下へ行数だけずらす（例: xl move a.xlsx 明細 1）
   xl label 新 元…            元のファイルの秘密度ラベルを新へ付ける
   xl convert 元 新           形式を変える（xls→xlsx、xlsx→pdf など）
 """
-import collections, copy, os, posixpath, re, shutil, subprocess, sys, tempfile, zipfile
+import collections, copy, math, os, posixpath, re, shutil, subprocess, sys, tempfile, zipfile
 import warnings; warnings.filterwarnings("ignore")
 from lxml import etree
 from openpyxl import load_workbook
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import column_index_from_string, get_column_letter
 KINDS = [("グラフ", r"xl/charts/chart\d+\.xml", False), ("新しい形式のグラフ", r"xl/charts/chartEx\d+\.xml", True), ("画像", r"xl/media/", False), ("ピボットテーブル", r"xl/pivotTables/pivotTable\d+\.xml", False),
          ("スライサー", r"xl/slicers/", True), ("マクロ", r"xl/vbaProject\.bin", False), ("フォーム部品", r"xl/ctrlProps/", True), ("外部リンク", r"xl/externalLinks/externalLink", False), ("コメント", r"xl/comments", False)]
 EXT = [("別シートを参照する入力規則", b"dataValidation"), ("拡張の条件付き書式", b"conditionalFormatting"), ("スパークライン", b"sparklineGroup")]
@@ -51,19 +51,53 @@ def info(p):
     if back: print("  openpyxl で保存した後に xl restore で戻すもの: " + "、".join(back))
     if lost: print("  openpyxl で失われ、戻せないもの: " + "、".join(lost))
     l = labels(p); print("  秘密度ラベル: " + ("、".join(l.values()) if l else "なし"))
+def same(a, b):
+    """計算結果が同じか。計算ソフトによる小数の誤差は無視する"""
+    if a in (None, "") and b in (None, ""): return True
+    if isinstance(a, bool) or isinstance(b, bool): return a is b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)): return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-9)
+    return type(a) is type(b) and a == b
+SUM = re.compile(r"=\s*(?:SUM\(|SUBTOTAL\(\s*\d+\s*,)\s*(\$?)([A-Z]{1,3})(\$?)(\d+)\s*:\s*\$?([A-Z]{1,3})\$?(\d+)\s*\)\s*", re.I)
+def sums(ws):
+    """並んだ合計の数式で、足す範囲が隣とそろっていないものを探す。始まりを $ で固定した累計は、わざとずらしたものとみなす"""
+    down, side, out = {}, {}, []   # 列の合計（上を足す）は 行→列、行の合計（左を足す）は 列→行 の順にまとめる
+    for r in ws.iter_rows():
+        for x in r:
+            m = SUM.fullmatch(x.value) if x.data_type == "f" and isinstance(x.value, str) else None
+            if not m: continue
+            c1, c2 = sorted(map(column_index_from_string, (m[2], m[5]))); r1, r2 = sorted((int(m[4]), int(m[6])))
+            if r2 < x.row and c1 <= x.column <= c2: down.setdefault(x.row, {})[x.column] = (x, c1, c2, bool(m[1]), (r1, r2))
+            elif c2 < x.column and r1 <= x.row <= r2: side.setdefault(x.column, {})[x.row] = (x, r1, r2, bool(m[3]), (c1, c2))
+    for lines, unit, name in ((down, "列", get_column_letter), (side, "行", str)):
+        for line in lines.values():
+            run = []
+            for k in sorted(line) + [None]:
+                if run and (k is None or k != run[-1] + 1):   # 途切れずに並んだ合計ごとに比べる
+                    g = [line[i] for i in run]; run = []; one = next((t for t in g if t[1] == t[2]), None); (top, n), = collections.Counter(t[4] for t in g).most_common(1)
+                    for x, a, b, fixed, span in g:
+                        if len(g) < 2 or fixed: continue
+                        if a != b and one: out.append(f"{ws.title}!{x.coordinate} {x.value} は {name(a)}〜{name(b)} {unit}を足しています（隣の {one[0].coordinate} は自分の{unit}だけ）")
+                        elif span != top and n * 2 > len(g): out.append(f"{ws.title}!{x.coordinate} {x.value} は、足す範囲の始まりか終わりが、並びのほかの合計と違います")
+                if k is not None: run.append(k)
+    return out
 def calc(p, dst=None):
-    """LibreOffice で計算した値だけを読み、元のファイルの書式は変えずに、計算結果をファイルに入れる"""
+    """LibreOffice で計算した値だけを読み、元のファイルの書式は変えずに、計算結果をファイルに入れる。結果がすでに入っていれば、読むだけの依頼で元のファイルを変えないよう、書き込まない"""
     usable(p); dst = dst or p
     with tempfile.TemporaryDirectory() as t:
-        q = os.path.join(t, "c.xlsx"); soffice("xlsx", p, q); v = load_workbook(q, data_only=True); wb = book(p); err = []; n = 0; vals = {}
+        q = os.path.join(t, "c.xlsx"); soffice("xlsx", p, q); v = load_workbook(q, data_only=True); wb = book(p); old = book(p, data_only=True); err = []; n = 0; vals = {}
         for ws in wb.worksheets:
             for r in ws.iter_rows():
                 for x in r:
                     if x.data_type == "f":
                         n += 1; y = v[ws.title][x.coordinate]; vals[ws.title, x.coordinate] = y.value
                         if y.data_type == "e": err.append(f"{ws.title}!{x.coordinate} {y.value}")
-        inject(p, dst, vals)
-    print(f"数式 {n}件を計算しました" + (f"。エラー {len(err)}件: " + "、".join(err[:20]) if err else "。エラーなし")); sys.exit(bool(err))
+        keep = all(same(old[s][c].value, x) for (s, c), x in vals.items())
+        if not keep: inject(p, dst, vals)
+        elif os.path.abspath(dst) != os.path.abspath(p): shutil.copyfile(p, dst)
+    print(f"数式 {n}件を計算しました" + (f"。エラー {len(err)}件: " + "、".join(err[:20]) if err else "。エラーなし") + ("。結果は入っている値と同じなので、書き込んでいません" if keep else ""))
+    odd = [t for ws in wb.worksheets for t in sums(ws)]
+    if odd: print(f"【要確認】合計の範囲がそろっていない数式が {len(odd)}件あります。自分で入れた数式なら、正しい範囲に直してから、もう一度 xl calc をしてください。元のファイルにあった数式なら、直さずに利用者へ伝えてください:\n  " + "\n  ".join(odd[:20]))
+    sys.exit(bool(err))
 def inject(src, dst, vals):
     import datetime
     from openpyxl.utils.datetime import to_excel

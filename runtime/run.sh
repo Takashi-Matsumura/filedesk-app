@@ -2,24 +2,29 @@
 # 作業環境の準備と、手での確認。作る・消すは管理役（manager/）に頼む
 #   run.sh build [種類] | start | web | stop | list | up 名前 | exec 名前 コマンド… | down 名前
 set -euo pipefail; cd "$(dirname "$0")"
-P="${FILEDESK_PROFILE:-filedesk}"; RELAY="${FILEDESK_RELAY:-192.168.5.2:8110}"   # Colima の仮想マシンの名前と、AI への中継（仮想マシンから見た IP アドレス:ポート）
-[[ "$P" =~ ^[A-Za-z0-9_-]+$ && "$RELAY" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$ ]] || { echo "FILEDESK_PROFILE か FILEDESK_RELAY の形が正しくありません" >&2; exit 1; }
-export DOCKER_HOST="unix://$HOME/.colima/$P/docker.sock" DOCKER_CONFIG="$HOME/.config/filedesk/docker"; mkdir -p "$DOCKER_CONFIG"
+RELAY="${FILEDESK_RELAY:-192.168.65.254:8110}"; NET=filedesk; BR=br-filedesk   # AI への中継（コンテナから見た IP アドレス:ポート。192.168.65.254 は Docker Desktop から見た Mac）と、作業環境専用のネットワーク
+[[ "$RELAY" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$ ]] || { echo "FILEDESK_RELAY の形が正しくありません" >&2; exit 1; }
+export DOCKER_HOST="unix://$HOME/.docker/run/docker.sock" DOCKER_CONFIG="$HOME/.config/filedesk/docker"; mkdir -p "$DOCKER_CONFIG"
+[ -e "$DOCKER_CONFIG/config.json" ] || echo '{"cliPluginsExtraDirs":["/Applications/Docker.app/Contents/Resources/cli-plugins"]}' > "$DOCKER_CONFIG/config.json"   # イメージの作成に使う buildx の場所
 I=qwen-workspace:dev; MI=qwen-manager:dev; M=qw-manager; AI=filedesk-app:dev; A=qw-web; APP=..   # Web アプリ（Next.js）は1つ上のフォルダ
 # プロキシが必要な環境では、~/.config/filedesk/env に PROXY=http://… の形で書く（イメージの作成だけに使う）
 PX="$(sed -n "s/^PROXY=//p" "$HOME/.config/filedesk/env" 2>/dev/null || true)"
-# コンテナから出られる通信先を、AI への中継だけにする。仮想マシンを分けても、ほかのサービスには届いてしまうため
-guard() { colima ssh -p "$P" -- sudo sh -c '
+# 作業環境から出られる通信先を、AI への中継だけにする。規則は専用のネットワーク（$NET）だけに効かせ、同じ Docker Desktop で動くほかのコンテナの通信は変えない
+# 規則は仮想マシンの中に入れるので、このときだけ特権のあるコンテナを使う
+guard() {
+  docker network inspect "$NET" >/dev/null 2>&1 || docker network create -o com.docker.network.bridge.name="$BR" -o com.docker.network.bridge.enable_icc=false "$NET" >/dev/null
+  [ "$(docker network inspect -f '{{index .Options "com.docker.network.bridge.name"}}' "$NET")" = "$BR" ] || { echo "ネットワーク $NET の設定が違います。docker network rm $NET のあと、やり直してください" >&2; exit 1; }
+  docker run --rm --privileged --pid=host --network none -v /run/qwen:/run/qwen --entrypoint sh "$MI" -c '
+  set -e; rm -f /run/qwen/guard.ok; nsenter -t 1 -m -n sh -c "$1"; touch /run/qwen/guard.ok' sh '
   set -e; iptables -N QWEN 2>/dev/null || iptables -F QWEN
   iptables -A QWEN -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
   iptables -A QWEN -d '"${RELAY%:*}"' -p tcp --dport '"${RELAY#*:}"' -j RETURN
   iptables -A QWEN -j REJECT
-  iptables -C DOCKER-USER -j QWEN 2>/dev/null || iptables -I DOCKER-USER -j QWEN
+  iptables -C DOCKER-USER -i '"$BR"' -j QWEN 2>/dev/null || iptables -I DOCKER-USER -i '"$BR"' -j QWEN
   iptables -N QWENIN 2>/dev/null || iptables -F QWENIN
   iptables -A QWENIN -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
   iptables -A QWENIN -j REJECT
-  for i in docker0 br-+; do iptables -C INPUT -i $i -j QWENIN 2>/dev/null || iptables -I INPUT -i $i -j QWENIN; done
-  mkdir -p /run/qwen; touch /run/qwen/guard.ok' </dev/null; }   # guard.ok はメモリ上。仮想マシンが再起動すると消え、規則がないまま作業環境を作れないようにする
+  iptables -C INPUT -i '"$BR"' -j QWENIN 2>/dev/null || iptables -I INPUT -i '"$BR"' -j QWENIN' </dev/null; }   # guard.ok はメモリ上。Docker Desktop が再起動すると消え、規則がないまま作業環境を作れないようにする
 call() { docker exec "$M" python3 -I /opt/manager.py call "$@"; }
 find_id() { docker ps -a -f "label=qwen.owner=$1" -f label=qwen.role=work --format '{{.Label "qwen.id"}}'; }
 c="${1:-}"; T="${2:-}"
@@ -28,15 +33,15 @@ case "$c" in
 build)   # 続けて workspace・manager・web のどれかを書くと、それだけを作る。3つは互いに関係がないので同時に作る
   ps=(); for x in "$I workspace" "$MI manager" "$AI $APP"; do set -- $x; k="${1#qwen-}"; k="${k%:dev}"; [ "$1" != "$AI" ] || k=web
     [ -z "$T" ] || [ "$T" = "$k" ] || continue
-    m=(); [ "$k" != workspace ] || m=(--build-arg "MODEL_ID=${MODEL_ID:-}")
+    m=(); [ "$k" != workspace ] || m=(--build-arg "MODEL_ID=${MODEL_ID:-}" --build-arg "MODEL_NAME=${MODEL_NAME:-}" --build-arg "MODEL_CONTEXT=${MODEL_CONTEXT:-}")
     docker build -q --network host ${m[@]+"${m[@]}"} --build-arg HTTP_PROXY=$PX --build-arg HTTPS_PROXY=$PX --build-arg http_proxy=$PX --build-arg https_proxy=$PX -t "$1" "$2" & ps+=($!)
   done; [ "${#ps[@]}" -gt 0 ] || { echo "workspace、manager、web のどれかを指定してください" >&2; exit 1; }
   for p in "${ps[@]}"; do wait "$p"; done ;;
 start)
-  (cd / && guard); docker rm -f "$A" "$M" >/dev/null 2>&1 || true
+  guard; docker rm -f "$A" "$M" >/dev/null 2>&1 || true
   # 管理役にはネットワークがない。Docker を操作できるので、窓口のソケットは Web アプリだけに渡す。自動の再起動はしない（規則を入れてから起動するため）
   docker run -d --name "$M" --network none --read-only --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --security-opt no-new-privileges --memory 256m --pids-limit 100 \
-    --log-opt max-size=1m --log-opt max-file=3 --restart no -e RELAY="$RELAY" ${LIMIT:+-e LIMIT=$LIMIT} -v /run/qwen:/run/qwen -v /var/run/docker.sock:/var/run/docker.sock "$MI" >/dev/null
+    --log-opt max-size=1m --log-opt max-file=3 --restart no -e RELAY="$RELAY" -e NET="$NET" ${LIMIT:+-e LIMIT=$LIMIT} -v /run/qwen:/run/qwen -v /var/run/docker.sock:/var/run/docker.sock "$MI" >/dev/null
   for i in $(seq 50); do call GET /workspaces >/dev/null 2>&1 && break; [ "$i" = 50 ] && { docker logs "$M" >&2; exit 1; }; sleep 0.2; done ;;
 web)   # Web アプリ。この Mac の 127.0.0.1:8120 だけで待ち受ける
   docker rm -f "$A" >/dev/null 2>&1 || true

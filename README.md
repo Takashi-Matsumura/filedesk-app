@@ -19,19 +19,19 @@
                        └─ 作業環境（OpenCode、LibreOffice、Python）─ 中継 ─ AI サーバー
 ```
 
-Web アプリ、管理役、作業環境は、専用の仮想マシンの中のコンテナとして動き、互いにソケットファイルでつながる。管理役は Docker を操作できるため、乗っ取られると仮想マシン全体を操作される。ほかの用途と共用しない、専用の仮想マシンで動かすこと。
+Web アプリ、管理役、作業環境は、Docker Desktop のコンテナとして動き、互いにソケットファイルでつながる。管理役は Docker を操作できるため、乗っ取られると、同じ Docker Desktop にあるほかのコンテナやデータも操作される。通信の規則は専用のネットワーク `filedesk` だけに効き、ほかのコンテナの通信には影響しない。
 
 ## 必要なもの
 
 - Apple シリコンの Mac（作業環境のイメージは arm64 用）
-- [Colima](https://github.com/abiosoft/colima) と Docker CLI、Node.js 24、[Caddy](https://caddyserver.com/)（中継の例を使う場合）
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/)、Node.js 24、[Caddy](https://caddyserver.com/)（中継の例を使う場合）
 - OpenAI 互換の API（`/v1/chat/completions`）を持ち、ツール呼び出しに対応した AI サーバー
 
 ## 動かす
 
 ```bash
-# 1. 専用の仮想マシンを作る（CPU とメモリは Mac に合わせる。作業環境は1つにつき最大4GB を使う）
-colima start -p filedesk --cpu 4 --memory 16 --disk 60 --mount none --activate=false
+# 1. Docker Desktop を起動する（作業環境は1つにつき最大4GB を使う。メモリの割り当てに合わせて、下の LIMIT で人数を絞る）
+open -a Docker
 
 # 2. AI サーバーへの中継を動かす（動かしたままにする）
 UPSTREAM=127.0.0.1:8100 caddy run --config runtime/relay/Caddyfile
@@ -42,9 +42,9 @@ runtime/run.sh start   # 通信の規則と管理役
 runtime/run.sh web     # http://127.0.0.1:8120
 ```
 
-止めるときは `runtime/run.sh stop`。`start` や `web` をやり直すと、利用中の作業環境は使えなくなる。仮想マシンを再起動したときは、`start` からやり直す。
+止めるときは `runtime/run.sh stop`。`start` や `web` をやり直すと、利用中の作業環境は使えなくなる。Docker Desktop を再起動したときは、`start` からやり直す。
 
-モデルの文脈の長さなどは `runtime/workspace/opencode.json` で変える。
+使っている AI の名前と接続の状態は、始めたあとの画面の下に出る。モデルのその他の設定は `runtime/workspace/opencode.json` で変える。
 
 ### 開発サーバー
 
@@ -62,9 +62,10 @@ npm run dev            # http://localhost:3000
 
 | 名前 | 内容 | 指定しないとき |
 |---|---|---|
-| `FILEDESK_PROFILE` | Colima の仮想マシンの名前（`npm run dev` と試験でも使う） | `filedesk` |
-| `FILEDESK_RELAY` | 仮想マシンから見た中継の `IPアドレス:ポート` | `192.168.5.2:8110`（Colima から見た Mac） |
-| `MODEL_ID` | モデルの名前。`build` のときに指定する | `opencode.json` のまま |
+| `FILEDESK_RELAY` | コンテナから見た中継の `IPアドレス:ポート` | `192.168.65.254:8110`（Docker Desktop から見た Mac） |
+| `MODEL_ID` | AI サーバーでのモデルの名前。`build` のときに指定する | `opencode.json` のまま |
+| `MODEL_NAME` | 画面に出すモデルの名前。`build` のときに指定する | `MODEL_ID` と同じ |
+| `MODEL_CONTEXT` | モデルの文脈の長さ（トークン数）。`build` のときに指定する | `opencode.json` のまま |
 | `LIMIT` | 同時に使える人数。`start` のときに指定する | 4 |
 | `IDLE` | 使わないまま消すまでの秒数。`web` のときに指定する | 3600 |
 

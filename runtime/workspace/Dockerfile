@@ -15,9 +15,12 @@ RUN F=/usr/lib/python3/dist-packages/openpyxl/packaging/core.py && grep -q 'valu
  && python3 -c 'import io, re, zipfile, openpyxl; b = io.BytesIO(); openpyxl.Workbook().save(b); x = zipfile.ZipFile(b).read("docProps/core.xml").decode(); assert len(re.findall(r">\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ<", x)) == 2, x'
 RUN userdel -r ubuntu 2>/dev/null; useradd -u 1000 -m -d /home/worker -s /bin/bash worker
 COPY opencode.json AGENTS.md /opt/qwen/opencode/
-# AI サーバーでのモデルの名前。別のモデルを使うときは、文脈の長さなども opencode.json で合わせる
+# AI サーバーでのモデルの名前、画面に出す名前、文脈の長さ（トークン数）。指定しないものは opencode.json のまま
 ARG MODEL_ID=
-RUN [ -z "$MODEL_ID" ] || python3 -c 'import json, sys; p = "/opt/qwen/opencode/opencode.json"; d = json.load(open(p)); d["providers"]["local"]["models"]["qwen4"]["modelID"] = sys.argv[1]; json.dump(d, open(p, "w"), ensure_ascii=False, indent=2)' "$MODEL_ID"
+ARG MODEL_NAME=
+ARG MODEL_CONTEXT=
+RUN python3 -c 'import json, sys; p = "/opt/qwen/opencode/opencode.json"; d = json.load(open(p)); m = d["providers"]["local"]["models"]["qwen4"]; i, n, c = sys.argv[1:]; \
+ m.update({"modelID": i, "name": n or i} if i else {"name": n} if n else {}); c and m["limit"].update(context=int(c), output=min(m["limit"]["output"], int(c) // 4)); json.dump(d, open(p, "w"), ensure_ascii=False, indent=2)' "$MODEL_ID" "$MODEL_NAME" "$MODEL_CONTEXT"
 COPY desk.py /opt/qwen/
 COPY xl start.sh /usr/local/bin/
 COPY fonts.conf /etc/fonts/local.conf

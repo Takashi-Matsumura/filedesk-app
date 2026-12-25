@@ -1,4 +1,4 @@
-// 開発サーバーを動かす。管理役と作業環境のソケットは専用の仮想マシン（Colima）の中にあるので、Mac 側に同じ形の窓口を作って取り次ぐ。
+// 開発サーバーを動かす。管理役と作業環境のソケットはDocker Desktop の仮想マシンの中にあるので、Mac 側に同じ形の窓口を作って取り次ぐ。
 // 先に runtime/run.sh start で管理役を動かしておく。ポートは PORT=3001 のように変えられる
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, mkdirSync, rmSync } from "node:fs";
@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 const PORT = process.env.PORT ?? "3000";
 const RUN = `${homedir()}/.cache/filedesk-dev`; // ソケットのパスは短くないと使えない（macOS は約100文字まで）
 const NAME = "qw-web"; // run.sh web と同じ名前。Web アプリは起動時に前回の作業環境を消すため、2つ同時には動かさない
-const env = { ...process.env, DOCKER_HOST: `unix://${homedir()}/.colima/${process.env.FILEDESK_PROFILE ?? "filedesk"}/docker.sock` };
+const env = { ...process.env, DOCKER_HOST: `unix://${homedir()}/.docker/run/docker.sock` };
 const docker = (...a) => execFileSync("docker", a, { env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
 const stop = (why) => {
   console.error(why);
