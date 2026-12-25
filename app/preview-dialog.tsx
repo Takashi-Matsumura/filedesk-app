@@ -52,7 +52,7 @@ export function PreviewDialog({ name, canReceive, onReceive, onClose }: { name: 
     here.length > 0 && "グラフと図は LibreOffice で描画しています",
     look && extension(name) !== "pdf" && "このプレビューは LibreOffice で描画しています",
     data.kind === "table" && drawable(name) && "Excel での見た目とは、色や書式、グラフが少し違うことがあります",
-    look && (extension(name) === "pdf" ? "書体が、実際の見た目と少し違うことがあります" : `${extension(name) === "pptx" ? "PowerPoint" : "Word"} での見た目とは、書体や改ページが少し違うことがあります`),
+    look && (extension(name) === "pdf" ? "書体が、実際の見た目と少し違うことがあります" : extension(name) === "pptx" ? "PowerPoint での見た目とは、書体や配置が少し違うことがあります" : "Word での見た目とは、書体や改ページが少し違うことがあります"),
     data.kind === "text" && !look && drawable(name) && "文字だけの表示です。図や書式は出ません",
   ];
 
