@@ -7,6 +7,7 @@ import { Answer } from "./answer";
 import { api, ApiError, message, post, type Ai, type FileRow, type Message, type State } from "./api-client";
 import { BLANK, EXAMPLES, FILE_BLANK } from "./examples";
 import { useNotice } from "./notice";
+import { Peek } from "./peek";
 import { PreviewDialog } from "./preview-dialog";
 import { Icon, IconButton, main, sub, Tip } from "./ui";
 import { zip } from "./zip";
@@ -789,6 +790,7 @@ function TurnView({ turn, busy, files, locked, onPreview, onReceive, onReceiveAl
   const latest = turn.replies.findLast((m) => m.who !== "step");
   const steps = turn.replies.filter((m) => m !== latest);
   const made = files.filter((f) => f.ok && f.status !== "元のまま" && turn.files?.includes(f.name));
+  const now = busy ? working(turn, files) : undefined;
   return (
     <>
       {turn.request !== undefined && (
@@ -841,23 +843,44 @@ function TurnView({ turn, busy, files, locked, onPreview, onReceive, onReceiveAl
             処理時間 {duration(turn.took)}（操作 {turn.steps ?? 0}回）
           </p>
         )}
-        {steps.length > 0 && (
-          <details className="steps">
-            <summary className="cursor-pointer py-1 text-sm text-neutral-600">途中の経過（{steps.length}件）</summary>
-            <div className="space-y-2 pt-1">{steps.map((m, i) => (m.who === "step" ? <Step key={i} {...m} /> : <Bubble key={i} {...m} latest={false} />)).reverse()}</div>
-          </details>
+        {/* 作業中は開いて、右に操作しているファイルを出す。終わったら畳む */}
+        {(busy || steps.length > 0) && (
+          <div className={busy ? "grid items-start gap-x-6 gap-y-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]" : ""}>
+            <details className="steps" open={busy}>
+              <summary className="cursor-pointer py-1 text-sm text-neutral-600">途中の経過（{steps.length}件）</summary>
+              <div className={`space-y-2 pt-1 ${busy ? "max-h-72 overflow-y-auto" : ""}`}>
+                {steps.length ? (
+                  steps.map((m, i) => (m.who === "step" ? <Step key={i} {...m} /> : <Bubble key={i} {...m} latest={false} />)).reverse()
+                ) : (
+                  <p className="px-4 text-sm text-neutral-600">AI が最初の操作を考えています</p>
+                )}
+              </div>
+            </details>
+            {now && <Peek name={now.name} rev={now.rev} note={now.note} onOpen={() => onPreview(now.name)} />}
+          </div>
         )}
       </div>
     </>
   );
 }
 
+/** 作業中に中身を見せるファイル。最後に操作したもの、まだなければ、依頼に名前があるもの、最初の1つの順に選ぶ */
+function working(turn: Turn, files: FileRow[]) {
+  const can = files.filter((f) => f.ok && previewable(f.name));
+  const last = turn.replies.findLast((m) => m.file && can.some((f) => f.name === m.file))?.file;
+  const file = can.find((f) => f.name === last) ?? can.find((f) => turn.request?.includes(f.name)) ?? can.find((f) => f.status !== "新規");
+  return file && { ...file, note: last ? "操作中" : "依頼のファイル" };
+}
+
 /** 操作の履歴の1行。左は、依頼してからの時間 */
-function Step({ text, at = 0 }: Message) {
+function Step({ text, at = 0, file }: Message) {
   return (
     <p className="step flex gap-3 px-4 text-sm text-neutral-600">
       <span className="w-20 shrink-0 text-right tabular-nums">{duration(at)}</span>
-      <span>{text}</span>
+      <span className="min-w-0 break-words">
+        {text}
+        {file && <span className="ml-2 text-neutral-500">{file}</span>}
+      </span>
     </p>
   );
 }

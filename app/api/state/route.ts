@@ -20,7 +20,7 @@ export const GET = own(async (s) => {
     ready: d.ready,
     job: d.job,
     ai: aiInfo(d.ai),
-    files: d.files.map((f) => ({ name: f.name, size: f.size, status: f.status, got: received(s, f.name, f.age), label: labelNote(s, f.name), ok: returnable(f.name) })),
+    files: d.files.map((f) => ({ name: f.name, size: f.size, status: f.status, rev: Number(f.rev) || 0, got: received(s, f.name, f.age), label: labelNote(s, f.name), ok: returnable(f.name) })),
     left: Math.max(0, Math.floor(IDLE - (Date.now() - s.last) / 1000)),
   });
 }, false);

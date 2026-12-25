@@ -59,7 +59,7 @@ def name(q):
 def files():
     old = set(git("ls-tree", "-z", "--name-only", "HEAD").stdout.decode(errors="replace").split("\0")); ch = set(git("diff", "-z", "--name-only", "HEAD").stdout.decode(errors="replace").split("\0")); o = []
     for e in sorted(os.scandir(W), key=lambda e: e.name):
-        if NAME.fullmatch(e.name) and e.is_file(follow_symlinks=False): z = e.stat(follow_symlinks=False); o.append({"name": e.name, "size": z.st_size, "age": max(0, time.time() - z.st_mtime), "status": "新規" if e.name not in old else "変更" if e.name in ch else "元のまま"})
+        if NAME.fullmatch(e.name) and e.is_file(follow_symlinks=False): z = e.stat(follow_symlinks=False); o.append({"name": e.name, "size": z.st_size, "age": max(0, time.time() - z.st_mtime), "rev": z.st_mtime_ns // 1000000, "status": "新規" if e.name not in old else "変更" if e.name in ch else "元のまま"})
     return o[:200]
 def read(n):
     try: fd = os.open(f"{W}/{n}", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -76,7 +76,20 @@ def marks():
         try: o[f["name"]] = hashlib.sha256(read(f["name"])).digest()
         except Fail: pass   # 大きすぎるもの、途中で消えたもの
     return o
-TABLES = ("xlsx", "xlsm", "xls", "csv", "tsv"); ext = lambda n: n.rsplit(".", 1)[-1].lower()
+TABLES = ("xlsx", "xlsm", "xls", "csv", "tsv"); SHOWN = TABLES + ("docx", "doc", "pptx", "pdf", "txt", "md"); ext = lambda n: n.rsplit(".", 1)[-1].lower()
+def revs(): return {f["name"]: f["rev"] for f in files() if ext(f["name"]) in SHOWN}
+def script(path):
+    """AI が作ったプログラムの中身。どのファイルを操作するかを知るためだけに読む"""
+    try:
+        with os.fdopen(os.open(os.path.join(W, path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f: return f.read(1 << 16).decode(errors="replace") if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else ""
+    except (OSError, ValueError): return ""
+def target(q, old, new):
+    """操作していたファイル。この操作で変わったものがあればそれ、なければ、操作の内容に最後に出てくるもの"""
+    c = [n for n in new if old.get(n) != new[n]]
+    if c: return max(c, key=new.get)
+    st = q.get("state"); i = st.get("input") if isinstance(st, dict) else None; t = "\n".join(v for v in i.values() if isinstance(v, str))[:1 << 17] if isinstance(i, dict) else ""
+    for x in (t, "\n".join(script(p) for p in re.findall(r"[^\s'\"=;|&<>()]+\.(?:py|sh|js)\b", t)[:3])):   # 名前がなければ、動かしたプログラムの中を見る
+        if hit := [(x.rfind(n) + len(n), len(n), n) for n in new if n in x]: return max(hit)[2]
 def bases(n, d):
     """プレビューで比べる元のファイルを d に置く。同じ名前の元があればそれ、なければ（別の名前で保存した結果）、渡された表のすべてを候補にする"""
     old = [x for x in git("ls-tree", "-z", "--name-only", "HEAD").stdout.decode(errors="replace").split("\0") if x]; o = []
@@ -130,20 +143,23 @@ def finish(before):
             print("失敗:", repr(e)); notes.append(f"「{n}」の数式を計算できませんでした。Excel で開いて確かめてください")
         finally:
             if os.path.exists(tmp): os.unlink(tmp)
-        with L: J["messages"].append({"who": "step", "text": "数式の計算（自動）", "at": int(time.monotonic() - C["start"])})
+        with L: J["messages"].append({"who": "step", "text": "数式の計算（自動）", "file": n, "at": int(time.monotonic() - C["start"])})
     return notes
 def work(text, head):
     a = ["opencode", "run", "--server", "http://%s:%d" % OC, "--auto", "--format", "json"] + (["--session", run["sid"]] if run["sid"] else []) + [head + text]   # 先頭に文字を付け、依頼文がオプションと解釈されないようにする
     said = False; notes = []; made = []; before = None; t = threading.Timer(LIMIT, stop)   # 上限には、終わったあとの計算も含める
     try:
-        before = marks()
+        before = marks(); seen = revs()
         p = subprocess.Popen(a, cwd=W, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True); run["p"] = p; t.start()
         for l in p.stdout:
             try: e = json.loads(l)
             except ValueError: continue
-            run["sid"] = e.get("sessionID") or run["sid"]; q = e.get("part") or {}
+            run["sid"] = e.get("sessionID") or run["sid"]; q = e.get("part") or {}; on = {}
+            if e.get("type") == "tool_use":
+                try: new = revs(); f = target(q, seen, new); seen = new; on = {"file": f} if f else {}
+                except Exception as x: print("失敗:", repr(x))   # 分からなくても、作業は続ける
             with L:
-                if e.get("type") == "tool_use": J["steps"] += 1; J["doing"] = DOING.get(q.get("tool"), "作業しています"); J["messages"].append({"who": "step", "text": did(q), "at": int(time.monotonic() - C["start"])})
+                if e.get("type") == "tool_use": J["steps"] += 1; J["doing"] = DOING.get(q.get("tool"), "作業しています"); J["messages"].append({"who": "step", "text": did(q), "at": int(time.monotonic() - C["start"]), **on})
                 elif e.get("type") == "text" and q.get("text", "").strip(): J["messages"].append({"who": "agent", "text": q["text"][:20000]}); said = True
         p.wait(); run["p"] = None; notes = finish(before)
     except Exception as e: print("失敗:", repr(e))
