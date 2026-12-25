@@ -368,20 +368,8 @@ export function FileDesk() {
                   aria-expanded={shown}
                   aria-controls="file-area"
                   onClick={() => setOpen(!open)}
-                  className={`flex w-full flex-wrap items-center gap-x-3 rounded-md border px-3 py-1.5 text-left ${over && !shown ? "border-dashed border-brand bg-brand-soft" : "border-neutral-200 hover:bg-brand-soft"}`}
+                  className={`-mx-2 flex w-[calc(100%+1rem)] flex-wrap items-center gap-x-3 rounded-md px-2 py-1 text-left hover:bg-brand-soft ${over && !shown ? "bg-brand-soft outline-2 outline-dashed outline-brand" : ""}`}
                 >
-                  <svg
-                    aria-hidden
-                    viewBox="0 0 24 24"
-                    className={`size-4 shrink-0 ${shown ? "rotate-90" : ""}`}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={3}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M9 5l7 7-7 7" />
-                  </svg>
                   <span>1. ファイル</span>
                   {over && !shown ? (
                     <span className="text-base font-normal">ここで離すと渡します</span>
@@ -397,6 +385,18 @@ export function FileDesk() {
                       )}
                     </span>
                   )}
+                  <svg
+                    aria-hidden
+                    viewBox="0 0 24 24"
+                    className={`size-4 shrink-0 ${shown ? "rotate-180" : ""}`}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={3}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M5 9l7 7 7-7" />
+                  </svg>
                 </button>
               ) : (
                 "1. ファイル"
