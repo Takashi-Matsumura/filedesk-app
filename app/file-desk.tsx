@@ -560,16 +560,6 @@ export function FileDesk() {
                   </Tip>
                 </span>
               )}
-              {busy && notice.can && (
-                <IconButton
-                  id="bell"
-                  icon={notice.on ? "bell" : "bellOff"}
-                  label={notice.on ? "終わったら知らせます（押すとやめる）" : "終わったら知らせる"}
-                  aria-pressed={notice.on}
-                  align="left"
-                  onClick={() => act(notice.toggle)}
-                />
-              )}
               {busy && (
                 <IconButton
                   id="stop"
@@ -586,6 +576,7 @@ export function FileDesk() {
                   }
                 />
               )}
+              {busy && notice.can && <Bell on={notice.on} toggle={notice.toggle} />}
             </div>
             <Log
               messages={state.job.messages}
@@ -703,6 +694,35 @@ function save(blob: Blob, name: string) {
 }
 
 const duration = (s: number) => (s < 60 ? `${s}秒` : `${Math.floor(s / 60)}分${s % 60}秒`);
+
+/** 終わったら知らせるかの切り替え。通知を使えないときだけ、理由を横に小さく出す。作業が終われば、この部品ごと消える */
+function Bell({ on, toggle }: { on: boolean; toggle: () => Promise<boolean> }) {
+  const [blocked, setBlocked] = useState(false);
+  return (
+    <>
+      <IconButton
+        id="bell"
+        icon={on ? "bell" : "bellOff"}
+        label={on ? "終わったら知らせます（押すとやめる）" : "終わったら知らせる"}
+        aria-pressed={on}
+        align="left"
+        onClick={async () => {
+          setBlocked(false);
+          setBlocked(!(await toggle()));
+        }}
+      />
+      <span id="blocked" role="status" className="min-w-0 flex-1 basis-64 text-xs leading-4 text-red-700">
+        {blocked && (
+          <>
+            通知が止められています。シークレットウィンドウでは使えません。
+            <br />
+            通常のウィンドウなら、アドレスの左の印から許可してください。
+          </>
+        )}
+      </span>
+    </>
+  );
+}
 
 /** 使っている生成 AI と、つながっているか。設定と違うモデルが動いているときは、実際のモデルも出す */
 function AiStatus({ ai }: { ai: Ai }) {
