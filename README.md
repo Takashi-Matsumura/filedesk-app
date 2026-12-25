@@ -105,6 +105,7 @@ python3 tests/web-check.py                             # Web アプリの全体
 ./run.sh up test
 ./run.sh exec test python3 - < tests/workspace-check.py  # 使えることと、拒否されること
 ./run.sh exec test python3 - < tests/xl-test.py          # 道具 xl
+./run.sh exec test python3 - < tests/preview-test.py     # プレビュー
 ./run.sh down test
 ```
 
@@ -119,7 +120,7 @@ AI の答えの正しさは、[検証問題](bench/README.md)で調べる。Gemm
 - `proxy.ts`: 接続先の確認と CSP
 - `runtime/run.sh`: イメージの作成、通信の規則、起動
 - `runtime/manager/`: 管理役
-- `runtime/workspace/`: 作業環境。`xl` は Excel の道具、`AGENTS.md` は AI への指示
+- `runtime/workspace/`: 作業環境。`xl` は Excel の道具、`preview.py` は受け取る前の表示、`AGENTS.md` は AI への指示
 - `runtime/relay/`: AI サーバーへの中継の例
 - `bench/`: 検証問題と自動採点（開発用。本番のイメージには入らない）
 

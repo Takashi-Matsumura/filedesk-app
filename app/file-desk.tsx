@@ -1,11 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { api, ApiError, message, post, type Ai, type Message, type State } from "./api-client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { ACCEPT, extension, MAX_FILE, previewable } from "@/lib/kinds";
+import { api, ApiError, message, post, type Ai, type FileRow, type Message, type State } from "./api-client";
+import { BLANK, EXAMPLES } from "./examples";
+import { useNotice } from "./notice";
 import { plainText } from "./plain-text";
-
-const main = "rounded-md bg-brand px-4 py-1.5 text-white disabled:opacity-50";
-const sub = "rounded-md border border-brand px-4 py-1.5 text-brand disabled:opacity-50";
+import { PreviewDialog } from "./preview-dialog";
+import { IconButton, main, sub, Tip } from "./ui";
 
 type Question = { text: string; choices: { label: string; run: () => Promise<void> }[] };
 
@@ -17,6 +20,12 @@ export function FileDesk() {
   const [text, setText] = useState("");
   const [working, setWorking] = useState(false);
   const active = useRef(false);
+  const [sending, setSending] = useState("");
+  const [preview, setPreview] = useState("");
+  const [over, setOver] = useState(false);
+  const area = useRef<HTMLTextAreaElement>(null);
+  /** 例から入れたままの文章。書き換えていなければ、別の例と入れ替える */
+  const filled = useRef("");
 
   const refresh = useCallback(async () => {
     try {
@@ -91,15 +100,38 @@ export function FileDesk() {
     }
   }
 
+  /** 渡せないものがあっても、残りは渡す。理由はまとめて出す */
   async function send(files: File[]) {
-    try {
-      for (const f of files)
-        await api("PUT", `files/${encodeURIComponent(f.name)}`, f).catch((e) => {
-          throw new Error(`${f.name}: ${message(e)}`);
-        });
-    } finally {
-      await refresh();
+    const bad: string[] = [];
+    for (const [i, f] of files.entries()) {
+      setSending(`${f.name} を渡しています…（${i + 1} / ${files.length}）`);
+      try {
+        if (!ACCEPT.includes(extension(f.name))) throw new Error("この種類は渡せません");
+        if (f.size > MAX_FILE) throw new Error("大きすぎます（20MB まで）");
+        await api("PUT", `files/${encodeURIComponent(f.name)}`, f);
+      } catch (e) {
+        bad.push(`${f.name}: ${message(e)}`);
+      }
     }
+    setSending("");
+    await refresh();
+    if (bad.length) throw new Error(bad.join("\n"));
+  }
+
+  /** 例を入力欄に入れ、最初に書き換えるところを選んだ状態にする。利用者が書いた文章は消さず、後ろに足す */
+  function fillExample(example: string) {
+    const el = area.current;
+    if (!el) return;
+    const tables = state?.files.filter((f) => ["xlsx", "xlsm", "xls", "csv", "tsv"].includes(extension(f.name))) ?? [];
+    const file = tables.length === 1 ? tables[0] : undefined; // いくつもあるときは、利用者に選んでもらう
+    const add = example.replace("{file}", file ? `「${file.name}」` : "〔ファイル名〕");
+    const before = !text.trim() || filled.current === text ? "" : `${text.trimEnd()}\n`;
+    filled.current = before + add;
+    flushSync(() => setText(before + add));
+    const m = BLANK.exec(add);
+    el.focus();
+    const at = before.length + (m ? m.index : add.length);
+    el.setSelectionRange(at, at + (m ? m[0].length : 0));
   }
 
   /** 作業環境を消して、新しく作る。会話もファイルも残らないので、先に確かめる */
@@ -126,6 +158,20 @@ export function FileDesk() {
 
   const busy = state?.job.state === "busy";
   const locked = working || busy || !state?.ready;
+  const notice = useNotice(state ? busy : undefined, state?.job.messages.at(-1)?.who === "system");
+
+  // 枠の外に落としても、ブラウザがファイルを開いて画面が消えないようにする
+  useEffect(() => {
+    const block = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+    };
+    window.addEventListener("dragover", block);
+    window.addEventListener("drop", block);
+    return () => {
+      window.removeEventListener("dragover", block);
+      window.removeEventListener("drop", block);
+    };
+  }, []);
 
   return (
     <div className="mx-auto max-w-4xl px-5 pb-28 leading-7 text-neutral-800">
@@ -162,7 +208,7 @@ export function FileDesk() {
         )}
       </header>
 
-      <p role="alert" className="font-bold text-red-700">
+      <p role="alert" className="font-bold break-words whitespace-pre-line text-red-700">
         {error}
       </p>
 
@@ -193,21 +239,45 @@ export function FileDesk() {
       {state && (
         <main>
           <h2 className="mt-6 mb-2 text-lg font-bold">1. ファイル</h2>
-          <label className={`${main} inline-block focus-within:outline-3 ${locked ? "opacity-50" : "cursor-pointer"}`}>
-            ファイルを選ぶ
-            <input
-              id="file"
-              type="file"
-              multiple
-              className="sr-only"
-              disabled={locked}
-              onChange={(e) => {
-                const files = [...(e.target.files ?? [])];
-                e.target.value = "";
-                void act(() => send(files));
-              }}
-            />
-          </label>
+          <div
+            id="drop"
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = locked ? "none" : "copy";
+              setOver(!locked);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setOver(false);
+              const files = [...e.dataTransfer.files];
+              if (!locked && files.length) void act(() => send(files));
+            }}
+            className={`rounded-lg border-2 border-dashed px-4 text-center ${state.files.length ? "flex flex-wrap items-center justify-center gap-x-4 gap-y-1 py-2.5" : "space-y-2 py-5"} ${over ? "border-brand bg-brand-soft" : "border-neutral-300"}`}
+          >
+            <p>{over ? "ここで離すと、ファイルを渡します" : state.files.length ? "追加するファイルをここにドラッグするか、" : "ここにファイルをドラッグするか、ボタンで選んでください"}</p>
+            <label className={`${main} inline-block focus-within:outline-3 ${locked ? "opacity-50" : "cursor-pointer"}`}>
+              ファイルを選ぶ
+              <input
+                id="file"
+                type="file"
+                multiple
+                accept={ACCEPT.map((x) => `.${x}`).join(",")}
+                className="sr-only"
+                disabled={locked}
+                onChange={(e) => {
+                  const files = [...(e.target.files ?? [])];
+                  e.target.value = "";
+                  void act(() => send(files));
+                }}
+              />
+            </label>
+            <p role="status" className={`text-sm break-all text-neutral-600 ${state.files.length ? "w-full" : ""}`}>
+              {sending || "Excel、Word、PowerPoint、PDF、CSV、テキスト（1つ 20MB まで。複数まとめて渡せます）"}
+            </p>
+          </div>
           <table className="mt-3 w-full">
             <tbody id="files">
               {state.files.map((f) => (
@@ -216,7 +286,8 @@ export function FileDesk() {
                   <td className={`px-2 whitespace-nowrap ${f.status === "元のまま" ? "" : "font-bold text-brand"}`}>{f.status}</td>
                   <td className="px-2">{f.label && `ラベル: ${f.label}`}</td>
                   <td className="px-2 text-right whitespace-nowrap">{Math.ceil(f.size / 1024)} KB</td>
-                  <td className="py-1.5 text-right">
+                  <td className="py-1.5 text-right whitespace-nowrap">
+                    <IconButton icon="eye" label="中身を見る" about={f.name} disabled={!state.ready || !f.ok || !previewable(f.name)} onClick={() => setPreview(f.name)} />
                     <IconButton icon="download" label="受け取る" about={f.name} disabled={locked || !f.ok} onClick={() => act(() => receive(f.name))} />
                   </td>
                 </tr>
@@ -225,8 +296,17 @@ export function FileDesk() {
           </table>
 
           <h2 className="mt-7 mb-2 text-lg font-bold">2. 依頼</h2>
+          <div id="examples" className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+            <span className="text-neutral-600">例から書く:</span>
+            {EXAMPLES.map((x) => (
+              <button key={x.label} type="button" title={x.text.replace("{file}", "ファイル")} onClick={() => fillExample(x.text)} className="rounded-full border border-neutral-300 px-3 py-0.5 hover:border-brand hover:bg-brand-soft hover:text-brand">
+                {x.label}
+              </button>
+            ))}
+          </div>
           <textarea
             id="text"
+            ref={area}
             aria-label="依頼"
             rows={3}
             maxLength={8000}
@@ -266,6 +346,9 @@ export function FileDesk() {
               }
             />
           )}
+          <span id="blank" role="status" className="ml-3 text-sm text-amber-800">
+            {BLANK.test(text) && "〔 〕の中を、ファイルに合わせて書き換えてください"}
+          </span>
           <div className="mt-4 mb-1 flex min-h-7 flex-wrap items-center gap-x-2">
             {(busy || !state.ready) && (
               <span aria-hidden className="size-5 shrink-0 animate-spin rounded-full border-3 border-brand/25 border-t-brand motion-reduce:animate-pulse" />
@@ -284,8 +367,9 @@ export function FileDesk() {
                 </Tip>
               </span>
             )}
+            {busy && notice.can && <IconButton id="bell" icon={notice.on ? "bell" : "bellOff"} label={notice.on ? "終わったら知らせます（押すとやめる）" : "終わったら知らせる"} aria-pressed={notice.on} align="left" onClick={() => act(notice.toggle)} />}
           </div>
-          <Log messages={state.job.messages} busy={busy} />
+          <Log messages={state.job.messages} busy={busy} files={state.files} locked={locked} onPreview={setPreview} onReceive={(name) => act(() => receive(name))} />
         </main>
       )}
 
@@ -308,6 +392,19 @@ export function FileDesk() {
         </footer>
       )}
 
+      {preview && (
+        <PreviewDialog
+          key={preview}
+          name={preview}
+          canReceive={!locked}
+          onClose={() => setPreview("")}
+          onReceive={() => {
+            setPreview("");
+            void act(() => receive(preview));
+          }}
+        />
+      )}
+
       {question && (
         <Ask
           question={question}
@@ -323,45 +420,6 @@ export function FileDesk() {
 }
 
 const duration = (s: number) => (s < 60 ? `${s}秒` : `${Math.floor(s / 60)}分${s % 60}秒`);
-
-const ICONS = {
-  restart: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5",
-  trash: "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v5M14 11v5",
-  download: "M12 3v12M7 10l5 5 5-5M4 20h16",
-  stop: "M12 2.5a9.5 9.5 0 1 0 0 19 9.5 9.5 0 0 0 0-19zM10 10h4v4h-4zM11 12h2", // 丸の中に、塗りつぶした四角
-};
-
-/** マウスを載せるか、キーボードで選ぶと出る説明。親に group と relative を付けて使う */
-function Tip({ id, align = "right", children }: { id?: string; align?: "left" | "right"; children: ReactNode }) {
-  return (
-    <span
-      id={id}
-      role="tooltip"
-      className={`pointer-events-none invisible absolute top-full z-20 mt-1 rounded bg-neutral-800 px-2.5 py-1 text-left text-xs leading-5 font-normal whitespace-nowrap text-white group-hover:visible group-focus-visible:visible group-has-[:focus-visible]:visible ${align === "left" ? "left-0" : "right-0"}`}
-    >
-      {children}
-    </span>
-  );
-}
-
-/** 補助の操作。目立たせず、アイコンだけにする。danger は、作業を止めるなど、すぐに見つけてほしいものを赤く大きくする。about は、同じボタンが並ぶときに読み上げで区別するためのもの */
-function IconButton({ icon, label, about, align, danger, className = "", ...rest }: { icon: keyof typeof ICONS; label: string; about?: string; align?: "left" | "right"; danger?: boolean } & ComponentProps<"button">) {
-  return (
-    <span className={`group relative inline-block align-middle ${className}`}>
-      <button
-        type="button"
-        aria-label={about ? `${about} を${label}` : label}
-        className={`grid size-10 place-items-center rounded-md disabled:opacity-40 disabled:hover:bg-transparent ${danger ? "text-red-700 hover:bg-red-100" : "text-neutral-600 hover:bg-brand-soft hover:text-brand disabled:hover:text-neutral-600"}`}
-        {...rest}
-      >
-        <svg aria-hidden viewBox="0 0 24 24" className={danger ? "size-7" : "size-5"} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-          <path d={ICONS[icon]} />
-        </svg>
-      </button>
-      <Tip align={align}>{label}</Tip>
-    </span>
-  );
-}
 
 /** 使っている生成 AI と、つながっているか。設定と違うモデルが動いているときは、実際のモデルも出す */
 function AiStatus({ ai }: { ai: Ai }) {
@@ -384,27 +442,30 @@ function AiStatus({ ai }: { ai: Ai }) {
 }
 
 /** 1回の依頼と、それに対する返答 */
-type Turn = { request?: string; took?: number; steps?: number; notes?: string[]; replies: Message[] };
+type Turn = { request?: string; took?: number; steps?: number; notes?: string[]; files?: string[]; replies: Message[] };
 
 function turns(messages: Message[]) {
   const all: Turn[] = [];
   for (const m of messages) {
-    if (m.who === "user") all.push({ request: m.text, took: m.took, steps: m.steps, notes: m.notes, replies: [] });
+    if (m.who === "user") all.push({ request: m.text, took: m.took, steps: m.steps, notes: m.notes, files: m.files, replies: [] });
     else if (all.length) all[all.length - 1].replies.push(m);
     else all.push({ replies: [m] });
   }
   return all;
 }
 
+/** 答えの下に出す、できたファイルに必要なもの */
+type Results = { files: FileRow[]; locked: boolean; onPreview: (name: string) => void; onReceive: (name: string) => void };
+
 /** 新しいものほど上に出す。いちばん新しい依頼は開いておき、前の依頼は折りたたむ */
-function Log({ messages, busy }: { messages: Message[]; busy: boolean }) {
+function Log({ messages, busy, ...results }: { messages: Message[]; busy: boolean } & Results) {
   const all = turns(messages);
   if (!all.length) return null;
   const past = all.slice(0, -1);
   return (
     <div id="log">
       <section id="current">
-        <TurnView key={past.length} turn={all[all.length - 1]} busy={busy} />
+        <TurnView key={past.length} turn={all[all.length - 1]} busy={busy} {...results} />
       </section>
       {past.length > 0 && (
         <section id="past" className="mt-8">
@@ -414,7 +475,7 @@ function Log({ messages, busy }: { messages: Message[]; busy: boolean }) {
               <details key={i} className="border-t border-neutral-200 py-2">
                 <summary className="cursor-pointer truncate">{t.request}</summary>
                 <div className="pt-2">
-                  <TurnView turn={t} busy={false} />
+                  <TurnView turn={t} busy={false} {...results} />
                 </div>
               </details>
             ))
@@ -426,9 +487,10 @@ function Log({ messages, busy }: { messages: Message[]; busy: boolean }) {
 }
 
 /** 依頼は、返答を下まで読んでいる間も上に残す。いちばん新しい返答（終わったあとは最後の答え）だけを出し、それより前の返答と操作の履歴は「途中の経過」に新しい順でまとめる */
-function TurnView({ turn, busy }: { turn: Turn; busy: boolean }) {
+function TurnView({ turn, busy, files, locked, onPreview, onReceive }: { turn: Turn; busy: boolean } & Results) {
   const latest = turn.replies.findLast((m) => m.who !== "step");
   const steps = turn.replies.filter((m) => m !== latest);
+  const made = files.filter((f) => f.ok && turn.files?.includes(f.name));
   return (
     <>
       {turn.request !== undefined && (
@@ -447,6 +509,22 @@ function TurnView({ turn, busy }: { turn: Turn; busy: boolean }) {
             {n}
           </p>
         ))}
+        {made.length > 0 && (
+          <div className="made rounded-lg bg-brand-soft px-4 py-2.5">
+            <h3 className="font-bold text-brand">できたファイル</h3>
+            {made.map((f) => (
+              <div key={f.name} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1">
+                <span className="flex-1 basis-60 break-all">
+                  {f.name} <span className="text-sm whitespace-nowrap text-neutral-600">（{f.status}）</span>
+                </span>
+                <IconButton icon="eye" label="中身を見る" about={f.name} disabled={!previewable(f.name)} onClick={() => onPreview(f.name)} />
+                <button type="button" className={main} aria-label={`${f.name} を受け取る`} disabled={locked} onClick={() => onReceive(f.name)}>
+                  受け取る
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         {turn.took !== undefined && (
           <p className="took text-right text-sm text-neutral-600 tabular-nums">
             処理時間 {duration(turn.took)}（操作 {turn.steps ?? 0}回）

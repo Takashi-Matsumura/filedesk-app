@@ -48,6 +48,8 @@ try:
     ok("Excel を渡す", a.put("備品.xlsx", book(0)) == (200, {"ok": True, "label": "一般"})); ok("同じ名前は断る", a.put("備品.xlsx", book())[0] == 409); ok("使えない種類を断る", a.put("x.exe", b"MZ")[0] == 415 and a.put("x", b"a")[0] == 415)
     ok("使えない名前を断る", all(a.put(n, b"a")[0] in (400, 415) for n in ("../x.csv", ".git/x.csv", ".x.csv", "a\\b.csv", "a\nb.csv", "あ" * 130 + ".csv")))
     ok("暗号化や壊れたファイルを断る", a.put("暗号.xlsx", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"0" * 900)[0] == 415); ok("大きすぎるファイルを断る", a.r("PUT", "/api/files/big.csv", None, Content_Length=str(21 << 20))[0] == 413)
+    pv = lambda s, n: s.r("GET", "/api/preview/" + urllib.parse.quote(n, safe="")); s, d = pv(a, "備品.xlsx"); ok("プレビューで中身が見える", s == 200 and [c["t"] for c in d["sheets"][0]["rows"][1]] == ["机", "済", "1000"], (s, d))
+    ok("プレビューも本人だけ", pv(b, "備品.xlsx")[0] == 404 and pv(X, "備品.xlsx")[0] == 401 and pv(a, "../desk.py")[0] in (400, 404, 415) and pv(a, "x.sh")[0] == 415)
     ok("ほかの人のファイルは見えない", [f["name"] for f in b.state()["files"]] == [] and b.get("備品.xlsx")[0] == 404)
     print("--- 依頼と受け取り（3人同時）"); b.put("長い.csv", b"a\n1\n"); c.put("一般.xlsx", book(0)); c.put("機密.xlsx", book(1))
     def ja(): return a.ask("「備品.xlsx」から、状態が「未」の行だけを抜き出して「未一覧.xlsx」を作ってください。最後に金額の合計を数式で入れてください。")
@@ -58,6 +60,7 @@ try:
     s, d = a.get("未一覧.xlsx"); ok("結果を受け取る", s == 200, (s, d, ra))
     if s == 200:
         v = [[x.value for x in r] for r in load_workbook(io.BytesIO(d), data_only=True).active.iter_rows()]; ok("中身が正しい", ["椅子", "未", 2500] in [r[:3] for r in v] and ["棚", "未", 4000] in [r[:3] for r in v] and any(6500 in r for r in v) and not any("机" in r for r in v), v); ok("元と同じラベルが付く", lab(d) == [0], lab(d)); ok("更新日時が正しい", b"+00:00Z" not in zipfile.ZipFile(io.BytesIO(d)).read("docProps/core.xml"))
+    m = [x for x in a.state()["job"]["messages"] if x["who"] == "user"][-1]; ok("できたファイルの名前が分かる", m.get("files") == ["未一覧.xlsx"], m)
     ok("元のファイルは変わらない", [f["status"] for f in a.state()["files"] if f["name"] == "備品.xlsx"] == ["元のまま"]); ok("作業中の依頼と追加を断る", rb[0] == (409, 409), rb); ok("中断できる", rb[1]["state"] == "idle" and "中断" in rb[1]["messages"][-1]["text"], rb[1])
     x = b.ask("「長い.csv」の1行目の文字だけを答えてください。", 60); ok("中断のあとも続けられる", x[0][0] == 200 and "a" in x[1], x)
     print("--- 秘密度ラベル"); s, d = c.get("合算.xlsx"); ok("ラベルが違うときは、選ぶまで渡さない", s == 409 and d.get("need") == "pick" and len(d["choices"]) == 2, (s, d, rc))

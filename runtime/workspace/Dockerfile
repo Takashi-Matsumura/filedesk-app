@@ -21,7 +21,7 @@ ARG MODEL_NAME=
 ARG MODEL_CONTEXT=
 RUN python3 -c 'import json, sys; p = "/opt/qwen/opencode/opencode.json"; d = json.load(open(p)); m = d["providers"]["local"]["models"]["qwen4"]; i, n, c = sys.argv[1:]; \
  m.update({"modelID": i, "name": n or i} if i else {"name": n} if n else {}); c and m["limit"].update(context=int(c), output=min(m["limit"]["output"], int(c) // 4)); json.dump(d, open(p, "w"), ensure_ascii=False, indent=2)' "$MODEL_ID" "$MODEL_NAME" "$MODEL_CONTEXT"
-COPY desk.py /opt/qwen/
+COPY desk.py preview.py /opt/qwen/
 COPY xl start.sh /usr/local/bin/
 COPY fonts.conf /etc/fonts/local.conf
 RUN chmod 644 /etc/fonts/local.conf && fc-cache -f

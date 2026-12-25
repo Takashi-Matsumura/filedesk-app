@@ -1,0 +1,6 @@
+/** 渡せるファイル。画面とサーバーの両方で使う */
+export const ACCEPT = ["xlsx", "xlsm", "xls", "csv", "tsv", "docx", "doc", "pptx", "pdf", "txt"];
+export const MAX_FILE = 20 * 1024 * 1024;
+export const extension = (n: string) => (n.includes(".") ? n.split(".").pop()!.toLowerCase() : "");
+/** 中身を見られるファイル（画像は受け取って確かめる） */
+export const previewable = (n: string) => [...ACCEPT, "md"].includes(extension(n));

@@ -1,6 +1,6 @@
 export type FileRow = { name: string; size: number; status: string; label: string; ok: boolean };
-/** who が step のものは操作の履歴で、at は依頼からの秒数。took（秒）、steps（操作の回数）、notes（確かめてほしいこと）は、終わった依頼（who が user のもの）にだけ付く */
-export type Message = { who: "user" | "agent" | "system" | "step"; text: string; at?: number; took?: number; steps?: number; notes?: string[] };
+/** who が step のものは操作の履歴で、at は依頼からの秒数。took（秒）、steps（操作の回数）、notes（確かめてほしいこと）、files（作られた・変わったファイルの名前）は、終わった依頼（who が user のもの）にだけ付く */
+export type Message = { who: "user" | "agent" | "system" | "step"; text: string; at?: number; took?: number; steps?: number; notes?: string[]; files?: string[] };
 export type Ai = { name: string; model: string; served: string; state: "checking" | "ok" | "other" | "down" };
 export type State = { ready: boolean; left: number; files: FileRow[]; job: { state: "idle" | "busy"; steps: number; doing: string; messages: Message[]; elapsed?: number; quiet?: number }; ai: Ai | null };
 
