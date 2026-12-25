@@ -9,3 +9,5 @@ export const EXAMPLES = [
 ];
 /** 書き換えるところ。残っていれば、画面で知らせる */
 export const BLANK = /〔[^〔〕\n]*〕/;
+/** 書き換えるところのうち、ファイルの名前が入るもの。渡したファイルから選べる */
+export const FILE_BLANK = /〔[^〔〕\n]*ファイル名〕/;
