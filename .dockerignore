@@ -7,3 +7,5 @@ Dockerfile
 .DS_Store
 *.tsbuildinfo
 runtime
+bench
+docs
