@@ -1,5 +1,5 @@
 """作業環境の窓口。Web アプリから使えるのはここにある操作だけで、OpenCode の API（端末や設定の操作を含む）は渡さない。
-  GET /state   PUT|GET|DELETE /files/名前   PUT /replace/名前   GET /preview/名前   GET /pictures/名前   POST /ask {"text"}   POST /stop   POST /label {"name","source"}"""
+  GET /state   PUT|GET|DELETE /files/名前   PUT /replace/名前   GET /preview/名前   GET /pictures/名前   POST /ask {"text"}   POST /stop   POST /revert {"name"}   POST /label {"name","source"}"""
 import base64, hashlib, hmac, http.client, http.server, json, os, re, signal, socketserver, stat, subprocess, tempfile, threading, time, urllib.parse
 W = "/work"; SOCK = "/run/api/api.sock"; KEY = os.environ["OPENCODE_PASSWORD"]; OC = ("127.0.0.1", 4096); MAX = 20 << 20; LIMIT = 2400   # LIMIT は、1回の依頼を打ち切るまでの秒数
 AUTH = {"Authorization": "Basic " + base64.b64encode(("opencode:" + KEY).encode()).decode()}
@@ -14,7 +14,7 @@ def did(q):
     x = [XL[k] for k in dict.fromkeys(re.findall(r"(?:^|[;&|\n]\s*)xl\s+(\w+)", c)) if k in XL] if isinstance(c, str) else []
     return ("、".join(x) or DID.get(q.get("tool"), "作業")) + ("（失敗）" if st.get("status") == "error" else "")
 J = {"state": "idle", "steps": 0, "doing": "", "messages": []}; run = {"p": None, "sid": None, "stopped": False}
-TOLD = {}   # 前の依頼のあとで、利用者が消したり差し替えたりしたファイル。次の依頼で AI に知らせる
+TOLD = {}   # 前の依頼のあとで、利用者が消したり、差し替えたり、戻したりしたファイル。次の依頼で AI に知らせる
 # 使っている AI。name と model は設定、served は AI サーバーが実際に答えたモデル。state は checking / ok / other（設定と違うモデル） / down
 M = json.load(open("/opt/qwen/opencode/opencode.json"))["providers"]["local"]["models"]["qwen4"]; A = {"name": M["name"], "model": M["modelID"], "served": "", "state": "checking"}
 def watch():
@@ -220,6 +220,20 @@ class H(http.server.BaseHTTPRequestHandler):
                     J["messages"].append({"who": "user", "text": t}); J.update(state="busy", steps=0, doing="考えています"); C["start"] = C["last"] = time.monotonic(); h = ("前の依頼は、利用者が中断しました。その続きはしないで、次の依頼だけを行ってください。\n" if run["stopped"] else "") + "".join(f"利用者が「{n}」を{t}。前に読んだ内容は使わないでください。\n" for n, t in TOLD.items() if J["messages"][:-1]) + "依頼:\n"; run["stopped"] = False; TOLD.clear()
                 threading.Thread(target=work, args=(t, h), daemon=True).start(); r = {"ok": True}
             elif k == ("POST", "/stop"): stop(); r = {"ok": True}
+            elif k == ("POST", "/revert"):
+                f = name(json.loads(b)["name"]); tmp = W + "/.received"
+                with L:
+                    if J["state"] == "busy": raise Fail(409, "作業中は戻せません")
+                    c = git("show", f"HEAD:{f}")
+                    if c.returncode: raise Fail(404, "渡されたファイルではないため、戻せません")
+                    try:
+                        with open(tmp, "wb") as g: g.write(c.stdout)
+                        os.replace(tmp, f"{W}/{f}")
+                    except OSError:
+                        if os.path.exists(tmp): os.unlink(tmp)
+                        raise Fail(507, "作業場所がいっぱいです")
+                    TOLD[f] = "渡したときの中身に戻しました"
+                r = {"ok": True}
             elif k == ("POST", "/label"):
                 d = json.loads(b); f, g = name(d["name"]), name(d["source"]); q = git("log", "--format=%H", "--", g).stdout.decode().split()
                 c = next((c for h in q if (c := git("show", f"{h}:{g}")).returncode == 0), None)   # 消したファイルでも、最後に渡されたものを使う

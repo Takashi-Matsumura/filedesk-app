@@ -36,6 +36,11 @@ export async function upload(s: Session, name: string, data: Buffer, replace: bo
   return labelText(labels);
 }
 
+export async function revert(s: Session, name: string) {
+  await desk(s, "POST", "/revert", JSON.stringify({ name }));
+  s.got.delete(name);
+}
+
 export async function remove(s: Session, name: string) {
   await desk(s, "DELETE", `/files/${encodeName(name)}`);
   const labels = s.sources.get(name);
