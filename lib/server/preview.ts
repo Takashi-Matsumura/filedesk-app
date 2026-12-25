@@ -1,4 +1,4 @@
-import type { Cell, Picture, Preview, Sheet } from "../preview";
+import type { Cell, Pictures, Preview, Sheet } from "../preview";
 import { drawable, previewable } from "../kinds";
 import { desk } from "./backend";
 import { Fail } from "./fail";
@@ -44,17 +44,18 @@ function png(v: unknown): string | undefined {
   if (w > 0 && h > 0 && w <= 5000 && h <= 5000) return `data:image/png;base64,${b.toString("base64")}`;
 }
 
-/** Excel のグラフ、図形、画像。表より時間がかかるので、別に受け取る */
-export async function pictures(s: Session, name: string): Promise<Picture[]> {
-  if (!drawable(name)) throw new Fail(415, "この種類のファイルのグラフは表示できません");
+/** Excel のグラフ、図形、画像と、Word などの各ページ。表や文字より時間がかかるので、別に受け取る */
+export async function pictures(s: Session, name: string): Promise<Pictures> {
+  if (!drawable(name)) throw new Fail(415, "この種類のファイルは、絵では表示できません");
   let d: Record<string, unknown>;
   try {
     d = JSON.parse((await desk(s, "GET", `/pictures/${encodeName(name)}`)).toString()) ?? {};
   } catch (e) {
-    throw e instanceof Fail ? e : new Fail(502, "グラフを表示できませんでした");
+    throw e instanceof Fail ? e : new Fail(502, "絵にできませんでした");
   }
-  return list(d.pictures, 20).flatMap((p) => {
+  const pictures = list(d.pictures, 20).flatMap((p) => {
     const src = png(p.png);
     return src ? [{ sheet: text(p.sheet, 100), src }] : [];
   });
+  return { pictures, more: d.more === true };
 }

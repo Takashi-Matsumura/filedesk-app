@@ -38,5 +38,22 @@ I = [Image.open(io.BytesIO(base64.b64decode(p["png"]))).convert("RGB") for p in 
 x = pics("xlsx", book(("一つ", (BarChart,)))); ok("シートが1つのときも出る", x and len(x) == 1, x); ok("グラフがなければ空", pics("xlsx", book(("一つ", ()))) == [])
 open("/tmp/g.xlsx", "wb").write(m); subprocess.run(["xl", "convert", "/tmp/g.xlsx", "/tmp/g.xls"], capture_output=True); x = pics("xls", open("/tmp/g.xls", "rb").read()); ok("古い Excel のグラフ", x and len(x) == 3, x and len(x))
 x = pics("xlsx", book(("多い", (BarChart,) * 25))); ok("グラフは20個まで", x and len(x) == 20, x and len(x)); ok("Excel でないものと壊れたものは失敗にする", pics("csv", b"a") is None and not pics("xlsx", b"PK\x03\x04broken"))
+def pages(x, b): r = subprocess.run(["python3", "-I", "/opt/qwen/preview.py", x, "pictures"], input=b, capture_output=True, timeout=60); return json.loads(r.stdout) if r.returncode == 0 else None
+def ink(p): i = Image.open(io.BytesIO(base64.b64decode(p["png"]))).convert("L"); return i.size, sum(i.histogram()[:128])
+def word(n):
+    d = Document()
+    for i in range(n): d.add_heading(f"{i + 1}章", 1); d.add_paragraph("本文です。" * 20); i < n - 1 and d.add_page_break()
+    b = io.BytesIO(); d.save(b); return b.getvalue()
+w = word(3); x = pages("docx", w); ok("Word のページ", x and len(x["pictures"]) == 3 and not x["more"] and all(max(s) == 1400 and k > 500 for s, k in map(ink, x["pictures"])), x and [ink(p) for p in x["pictures"]])
+open("/tmp/w.docx", "wb").write(w); [subprocess.run(["xl", "convert", "/tmp/w.docx", "/tmp/w." + e], capture_output=True) for e in ("pdf", "doc")]
+for e, n in (("pdf", "PDF"), ("doc", "古い Word")): x = pages(e, open("/tmp/w." + e, "rb").read()); ok(f"{n} のページ", x and len(x["pictures"]) == 3 and all(ink(p)[1] > 500 for p in x["pictures"]), x and len(x["pictures"]))
+x = pages("docx", word(23)); ok("20ページまでで、続きがあると分かる", x and len(x["pictures"]) == 20 and x["more"], x and (len(x["pictures"]), x["more"]))
+R = "http://schemas.openxmlformats.org"; O = R + "/officeDocument/2006/relationships"; N = f'xmlns:a="{R}/drawingml/2006/main" xmlns:r="{O}" xmlns:p="{R}/presentationml/2006/main"'; T = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+def rel(*a): return f'<Relationships xmlns="{R}/package/2006/relationships">' + "".join(f'<Relationship Id="r{i}" Type="{O}/{t}" Target="{g}"/>' for i, (t, g) in enumerate(a, 1)) + "</Relationships>"
+def slide(t): return f'<p:sld {N}><p:cSld><p:spTree>{T}<p:sp><p:nvSpPr><p:cNvPr id="2" name="t"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="900000" y="900000"/><a:ext cx="7000000" cy="2000000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="ja-JP" sz="6000"/><a:t>{t}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'
+CT = "application/vnd.openxmlformats-officedocument.presentationml."; b = io.BytesIO(); z = zipfile.ZipFile(b, "w")
+z.writestr("[Content_Types].xml", f'<Types xmlns="{R}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/ppt/presentation.xml" ContentType="{CT}presentation.main+xml"/>' + "".join(f'<Override PartName="/ppt/slides/slide{i}.xml" ContentType="{CT}slide+xml"/>' for i in (1, 2)) + "</Types>")
+z.writestr("_rels/.rels", rel(("officeDocument", "ppt/presentation.xml"))); z.writestr("ppt/_rels/presentation.xml.rels", rel(("slide", "slides/slide1.xml"), ("slide", "slides/slide2.xml"))); z.writestr("ppt/presentation.xml", f'<p:presentation {N}><p:sldIdLst><p:sldId id="256" r:id="r1"/><p:sldId id="257" r:id="r2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>'); [z.writestr(f"ppt/slides/slide{i}.xml", slide(t)) for i, t in ((1, "発表の題名"), (2, "まとめ"))]; z.close()
+x = pages("pptx", b.getvalue()); ok("PowerPoint のページ", x and len(x["pictures"]) == 2 and all(k > 500 for _, k in map(ink, x["pictures"])), x and [ink(p) for p in x["pictures"]]); ok("壊れた文書は失敗にする", pages("pdf", b"%PDF-broken") is None and pages("txt", b"a") is None)
 ok("長い文章は途中まで", (lambda x: len(x["text"]) == 60000 and x["more"])(run("txt", b"a" * 70000))); ok("壊れたファイルと知らない種類は失敗にする", run("xlsx", b"PK\x03\x04broken") is None and run("exe", b"MZ") is None); ok("空のファイル", run("csv", b"")["sheets"][0]["rows"] == [])
 print("すべて OK" if not bad else f"NG {bad}件"); raise SystemExit(bool(bad))

@@ -5,7 +5,7 @@ ARG SUM=6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372
 RUN apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
       ca-certificates curl git ripgrep socat tini unzip \
       python3-openpyxl python3-pandas python3-xlrd python3-docx python3-pil \
-      libreoffice-calc-nogui libreoffice-writer-nogui poppler-utils fonts-noto-cjk \
+      libreoffice-calc-nogui libreoffice-writer-nogui libreoffice-impress-nogui poppler-utils fonts-noto-cjk \
  && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL --retry 3 -o /tmp/o.tgz https://github.com/anomalyco/opencode/releases/download/v$VER/opencode-linux-arm64.tar.gz \
  && echo "$SUM  /tmp/o.tgz" | sha256sum -c --quiet && tar -xzf /tmp/o.tgz -C /usr/local/bin opencode && rm /tmp/o.tgz

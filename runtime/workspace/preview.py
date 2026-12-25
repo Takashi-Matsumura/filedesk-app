@@ -1,9 +1,10 @@
 """受け取る前に中身を確かめるための、簡単な表示を作る。中身は標準入力、種類（拡張子）は引数で受け取り、文字と色だけの JSON を返す。
   表: {"kind": "table", "sheets": [{"name", "rows": [[セル]], "more"}], "pictures": グラフや図があるか}   セルは {"t": 文字, "n": 数値, "b": 太字, "c": 背景色, "f": 数式}（あるものだけ）
   文章: {"kind": "text", "text", "more"}
-2つ目の引数に pictures を付けると、Excel のグラフ、図形、画像を LibreOffice で描き、{"pictures": [{"sheet", "png": base64}]} を返す"""
-import base64, csv, datetime, decimal, html, io, itertools, json, os, re, subprocess, sys, tempfile, urllib.parse, zipfile
+2つ目の引数に pictures を付けると、Excel はグラフ、図形、画像を、Word・PowerPoint・PDF は各ページを描き、{"pictures": [{"sheet", "png": base64}], "more"} を返す"""
+import base64, csv, datetime, decimal, html, io, itertools, json, os, re, subprocess, sys, tempfile, time, urllib.parse, zipfile
 ROWS, COLS, SHEETS, CHARS, TEXT, PICTURES = 200, 40, 30, 300, 60_000, 20
+BYTES = 8 << 20   # 絵の大きさの合計の上限
 def general(v): return str(int(v)) if isinstance(v, int) or (v == v and abs(v) < 1e15 and v == int(v)) else f"{v:.10g}"
 def clean(s): return re.sub(r'"([^"]*)"|\\(.)|_.|\*.|\[[^\]]*\]', lambda m: m[1] or m[2] or "", s)
 def number(v, nf):
@@ -112,19 +113,37 @@ def pptx(b):
 def doc(b):
     with tempfile.TemporaryDirectory() as t:
         open(t + "/a.doc", "wb").write(b); subprocess.run(["soffice", f"-env:UserInstallation=file://{t}/p", "--headless", "--convert-to", "txt:Text (encoded):UTF8", "--outdir", t, t + "/a.doc"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=50); return decode(open(t + "/a.txt", "rb").read())
-def pictures(x, b):
-    """HTML に変換すると、グラフや図形がシートごとに PNG で出る。HTML は、どの画像がどのシートのものかを知るためだけに使い、画面には渡さない"""
-    if x not in ("xlsx", "xlsm", "xls"): raise ValueError(x)
+def office(t, x, fmt, limit): subprocess.run(["soffice", f"-env:UserInstallation=file://{t}/p", "--headless", "--convert-to", fmt, "--outdir", t + "/o", f"{t}/a.{x}"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=limit)
+def pages(x, b):
+    """Word と PowerPoint は PDF に変えてから、1ページずつ描く"""
     out = []; size = 0
     with tempfile.TemporaryDirectory() as t:
-        open(f"{t}/a.{x}", "wb").write(b); os.mkdir(t + "/o"); subprocess.run(["soffice", f"-env:UserInstallation=file://{t}/p", "--headless", "--convert-to", "html", "--outdir", t + "/o", f"{t}/a.{x}"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=50)
+        os.mkdir(t + "/o"); open(f"{t}/a.{x}", "wb").write(b); p = f"{t}/a.pdf"
+        if x != "pdf": office(t, x, "pdf", 40); p = t + "/o/a.pdf"
+        n = int(re.search(r"^Pages:\s+(\d+)", subprocess.run(["pdfinfo", p], capture_output=True, check=True, timeout=10).stdout.decode(errors="replace"), re.M)[1]); end = time.monotonic() + 15
+        for i in range(1, min(n, PICTURES) + 1):
+            left = end - time.monotonic()
+            try: d = subprocess.run(["pdftoppm", "-png", "-scale-to", "1400", "-f", str(i), "-l", str(i), p], capture_output=True, check=True, timeout=max(left, .1)).stdout
+            except subprocess.TimeoutExpired: break   # 時間のかかるページがあれば、そこまでを見せる
+            if (size := size + len(d)) > BYTES: break
+            out.append({"sheet": "", "png": base64.b64encode(d).decode()})
+    if not out: raise ValueError("描けない")
+    return {"pictures": out, "more": len(out) < n}
+def pictures(x, b):
+    """HTML に変換すると、グラフや図形がシートごとに PNG で出る。HTML は、どの画像がどのシートのものかを知るためだけに使い、画面には渡さない"""
+    if x in ("docx", "doc", "pptx", "pdf"): return pages(x, b)
+    if x not in ("xlsx", "xlsm", "xls"): raise ValueError(x)
+    out = []; size = 0; more = False
+    with tempfile.TemporaryDirectory() as t:
+        open(f"{t}/a.{x}", "wb").write(b); os.mkdir(t + "/o"); office(t, x, "html", 50)
         h = open(t + "/o/a.html", encoding="utf-8", errors="replace").read(); at = ""   # シートが1つだけのときは、名前が出ない
         for m in re.finditer(r'<A NAME="table\d+"><h1>[^<]*<em>(.*?)</em>|<img src="([^"/]+\.png)"', h, re.I | re.S):
             if m[1] is not None: at = html.unescape(m[1]); continue
             p = os.path.join(t, "o", os.path.basename(urllib.parse.unquote(m[2])))
-            if len(out) >= PICTURES or not os.path.isfile(p) or (size := size + os.path.getsize(p)) > 8 << 20: break
+            if not os.path.isfile(p): continue
+            if len(out) >= PICTURES or (size := size + os.path.getsize(p)) > BYTES: more = True; break
             out.append({"sheet": at or "", "png": base64.b64encode(open(p, "rb").read()).decode()})
-    return {"pictures": out}
+    return {"pictures": out, "more": more}
 def make(x, b):
     if x in ("xlsx", "xlsm"): return excel(b)
     if x == "xls": return old(b)
