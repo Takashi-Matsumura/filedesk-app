@@ -5,7 +5,7 @@
   python3 bench/run.py --only 02,05          選んだ問題だけ
   python3 bench/run.py --selftest            採点が正しいかを調べる（AI は使わない）
 先にアプリを動かしておく。npm run dev の画面を使うときは --url http://127.0.0.1:3000 を付ける。openpyxl などの追加は要らない"""
-import argparse, datetime, http.client, io, json, pathlib, statistics, subprocess, sys, tarfile, time, unicodedata, urllib.parse
+import argparse, datetime, http.client, io, json, pathlib, re, statistics, subprocess, sys, tarfile, time, unicodedata, urllib.parse
 HERE = pathlib.Path(__file__).resolve().parent; sys.path.insert(0, str(HERE.parent / "runtime/tests"))
 import where  # noqa: F401  DOCKER_HOST を決める
 IMAGE = "qwen-workspace:dev"; ASK_LIMIT = 45 * 60   # アプリの上限（40分）より長く待つ
@@ -44,6 +44,14 @@ class App:
             if f(v): return v
             time.sleep(every)
         raise Stop(f"{limit // 60}分待っても終わりませんでした")
+NAME = re.compile(r"[^/\\\x00-\x1f\x7f.][^/\\\x00-\x1f\x7f]{0,120}")   # アプリの checkName と同じ規則
+def store(d, out):
+    """作業環境から返る名前は信用しない。結果のフォルダの直下にだけ書く"""
+    d.mkdir(parents=True)
+    for n, b in out.items():
+        q = d / n
+        if not NAME.fullmatch(n) or q.resolve().parent != d.resolve(): raise ValueError("ファイル名が使えません")
+        q.write_bytes(b)
 def path(n): return "/api/files/" + urllib.parse.quote(n, safe="")
 def solve(app, p, src):
     """1問を、新しい作業環境で解かせる"""
@@ -59,6 +67,7 @@ def solve(app, p, src):
             o["took"] += u.get("took", 0); o["steps"] += u.get("steps", 0); o["notes"] += u.get("notes") or []; o["answers"].append(a[-1]["text"] if a else "")
             if a and a[-1]["who"] == "system": raise Stop(a[-1]["text"])
         for f in app.state()["files"]:
+            if not isinstance(f["name"], str) or not NAME.fullmatch(f["name"]): o["notes"].append(f"使えない名前のファイルがあった: {f['name']!r:.80}"); continue
             if not f["ok"]: out[f["name"]] = b""; continue   # 渡せない種類は、あることだけを残す
             c, d = app.r("GET", path(f["name"]) + "?ok=1")
             if c == 200: out[f["name"]] = d
@@ -93,7 +102,7 @@ def main():
         for p in todo:
             src = {k.split("/", 1)[1]: b for k, b in f.items() if k.startswith(p["id"] + "/")}; r, out = solve(app, p, src); r["n"] = n
             r["checks"] = [] if r["error"] else json.loads(box("grade", {"in/run.json": json.dumps(r).encode(), **{"in/src/" + k: b for k, b in src.items()}, **{"in/out/" + k: b for k, b in out.items()}})[1]["checks.json"])
-            d = D / f"{p['id']}-{n}"; d.mkdir(parents=True); [(d / k).write_bytes(b) for k, b in out.items()]; rs.append(r)
+            d = D / f"{p['id']}-{n}"; store(d, out); rs.append(r)
             (D / "result.json").write_text(json.dumps({**info, "runs": rs}, ensure_ascii=False, indent=1)); (D / "report.md").write_text(report(rs, info))   # 途中で止めても、そこまでの結果が残るようにする
             print(f"{'正解' if good(r) else '実行できず' if r['error'] else '誤り'}  {p['id']} {p['title']}（{n}回目、{clock(r['took'])}、操作{r['steps']}回）{r['error']}", flush=True)
             if r["error"] and ("つながりません" in r["error"] or "AI の状態" in r["error"]): print("続けられないので、ここで止めます"); return 2
