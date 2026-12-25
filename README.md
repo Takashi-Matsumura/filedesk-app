@@ -95,6 +95,7 @@ Web アプリが読む環境変数は `FILEDESK_HOSTS`（受け付ける接続�
 ```bash
 npx --no-install next typegen && npx --no-install tsc --noEmit
 npm run lint
+node runtime/tests/ui-check.mjs     # 答えの表示と ZIP。Node.js 22.18 以降で動かす
 node runtime/tests/tidy-check.mjs   # 閉じられた作業環境の片付け。コンテナは使わない。同じフォルダの開発サーバは先に止める
 ```
 

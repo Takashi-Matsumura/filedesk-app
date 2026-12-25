@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ACCEPT, extension, MAX_FILE, previewable } from "@/lib/kinds";
+import { Answer } from "./answer";
 import { api, ApiError, message, post, type Ai, type FileRow, type Message, type State } from "./api-client";
 import { BLANK, EXAMPLES } from "./examples";
 import { useNotice } from "./notice";
-import { plainText } from "./plain-text";
 import { PreviewDialog } from "./preview-dialog";
 import { IconButton, main, sub, Tip } from "./ui";
+import { zip } from "./zip";
 
 /** 自動で終わるまでの残りがこの秒数になったら、目立つ案内を出す */
 const SOON = 600;
@@ -87,12 +88,7 @@ export function FileDesk() {
 
   async function receive(name: string, query = "") {
     try {
-      const blob = await (await api("GET", `files/${encodeURIComponent(name)}${query}`)).blob();
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = name;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+      save(await (await api("GET", `files/${encodeURIComponent(name)}${query}`)).blob(), name);
     } catch (e) {
       if (!(e instanceof ApiError && e.need)) throw e;
       setQuestion({
@@ -109,6 +105,23 @@ export function FileDesk() {
               })),
       });
     }
+  }
+
+  /** 1つの ZIP にまとめて受け取る。ラベルの確認は1つずつ受け付けで行い、選んだり確かめたりする必要のあるものは入れない */
+  async function receiveAll(names: string[]) {
+    const files: { name: string; data: Uint8Array<ArrayBuffer> }[] = [];
+    const left: string[] = [];
+    for (const name of names)
+      try {
+        files.push({ name, data: new Uint8Array(await (await api("GET", `files/${encodeURIComponent(name)}`)).arrayBuffer()) });
+      } catch (e) {
+        left.push(`${name}: ${e instanceof ApiError && e.need ? "秘密度ラベルの確認が必要なため、1つずつ受け取ってください" : message(e)}`);
+      }
+    const now = new Date();
+    const two = (n: number) => String(n).padStart(2, "0");
+    if (files.length) save(zip(files, now), `結果_${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}.zip`);
+    await refresh();
+    if (left.length) throw new Error(`まとめられなかったファイルがあります\n${left.join("\n")}`);
   }
 
   /** 渡せないものがあっても、残りは渡す。理由はまとめて出す。同じ名前のものは、差し替えるかを確かめる */
@@ -160,13 +173,50 @@ export function FileDesk() {
     });
   }
 
-  /** 例を入力欄に入れ、最初に書き換えるところを選んだ状態にする。利用者が書いた文章は消さず、後ろに足す */
-  function fillExample(example: string) {
+  /** 渡されたときの中身に戻す */
+  function askRevert(row: FileRow) {
+    setQuestion({
+      text: `「${row.name}」を、渡したときの中身に戻します。AI が直した内容は消えます。${waiting.includes(row) ? "この結果は、まだ受け取っていません。" : ""}`,
+      choices: [
+        {
+          label: "渡したときに戻す",
+          run: async () => {
+            await post("revert", { name: row.name });
+            await refresh();
+          },
+        },
+      ],
+    });
+  }
+
+  async function ask() {
+    await post("ask", { text: text.trim() });
+    setText("");
+    await refresh();
+    setAsked((n) => n + 1);
+  }
+
+  /** ファイルの名前を、依頼文のカーソルのところに入れる */
+  function insertName(name: string) {
     const el = area.current;
     if (!el) return;
+    const [from, to] = [el.selectionStart, el.selectionEnd];
+    const add = `「${name}」`;
+    flushSync(() => setText(text.slice(0, from) + add + text.slice(to)));
+    el.focus();
+    el.setSelectionRange(from + add.length, from + add.length);
+  }
+
+  function fillExample(example: string) {
     const tables = state?.files.filter((f) => ["xlsx", "xlsm", "xls", "csv", "tsv"].includes(extension(f.name))) ?? [];
     const file = tables.length === 1 ? tables[0] : undefined; // いくつもあるときは、利用者に選んでもらう
-    const add = example.replace("{file}", file ? `「${file.name}」` : "〔ファイル名〕");
+    fill(example.replace("{file}", () => (file ? `「${file.name}」` : "〔ファイル名〕")));
+  }
+
+  /** 例や前の依頼を入力欄に入れ、書き換えるところがあれば選んだ状態にする。利用者が書いた文章は消さず、後ろに足す */
+  function fill(add: string) {
+    const el = area.current;
+    if (!el) return;
     const before = !text.trim() || filled.current === text ? "" : `${text.trimEnd()}\n`;
     filled.current = before + add;
     flushSync(() => setText(before + add));
@@ -334,7 +384,15 @@ export function FileDesk() {
                 {state.files.map((f) => (
                   <li key={f.name} className="flex items-center gap-3 border-b border-neutral-200 py-1.5">
                     <div className="min-w-0 flex-1">
-                      <p className="leading-6 break-all">{f.name}</p>
+                      <button
+                        type="button"
+                        title="押すと、依頼文に名前が入ります"
+                        disabled={busy}
+                        onClick={() => insertName(f.name)}
+                        className="text-left leading-6 break-all enabled:hover:text-brand enabled:hover:underline"
+                      >
+                        {f.name}
+                      </button>
                       <p className="flex flex-wrap gap-x-3 text-sm leading-5 text-neutral-600">
                         <span className={f.status === "元のまま" ? "" : "font-bold text-brand"}>{f.status}</span>
                         {f.status !== "元のまま" && f.got && <span>受け取り済み</span>}
@@ -343,6 +401,7 @@ export function FileDesk() {
                       </p>
                     </div>
                     <div className="shrink-0 whitespace-nowrap">
+                      {f.status === "変更" && <IconButton icon="undo" label="渡したときの中身に戻す" about={f.name} disabled={locked} onClick={() => askRevert(f)} />}
                       <IconButton icon="eye" label="中身を見る" about={f.name} disabled={!state.ready || !f.ok || !previewable(f.name)} onClick={() => setPreview(f.name)} />
                       <IconButton icon="download" label="受け取る" about={f.name} disabled={locked || !f.ok} onClick={() => act(() => receive(f.name))} />
                       <IconButton
@@ -393,22 +452,16 @@ export function FileDesk() {
               maxLength={8000}
               value={text}
               onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                // 変換を確定する Enter では送らない
+                if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                if (!locked && text.trim()) void act(ask);
+              }}
               placeholder="例: 状態が「未」の行だけを抜き出して、新しいファイルを作ってください"
               className="mb-2 w-full rounded-md border border-neutral-400 p-2"
             />
-            <button
-              id="ask"
-              className={main}
-              disabled={locked || !text.trim()}
-              onClick={() =>
-                act(async () => {
-                  await post("ask", { text: text.trim() });
-                  setText("");
-                  await refresh();
-                  setAsked((n) => n + 1);
-                })
-              }
-            >
+            <button id="ask" className={main} disabled={locked || !text.trim()} onClick={() => act(ask)} title="⌘ または Ctrl を押しながら Enter でも依頼できます">
               依頼する
             </button>
             {busy && (
@@ -458,7 +511,20 @@ export function FileDesk() {
                 />
               )}
             </div>
-            <Log messages={state.job.messages} busy={busy} files={state.files} locked={locked} onPreview={setPreview} onReceive={(name) => act(() => receive(name))} />
+            <Log
+              messages={state.job.messages}
+              busy={busy}
+              files={state.files}
+              locked={locked}
+              onPreview={setPreview}
+              onReceive={(name) => act(() => receive(name))}
+              onReceiveAll={(names) => act(() => receiveAll(names))}
+              onRevert={askRevert}
+              onReuse={(t) => {
+                show();
+                fill(t);
+              }}
+            />
             {!busy && state.job.messages.length > 0 && (
               <button
                 id="more"
@@ -552,6 +618,14 @@ export function FileDesk() {
   );
 }
 
+function save(blob: Blob, name: string) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+}
+
 const duration = (s: number) => (s < 60 ? `${s}秒` : `${Math.floor(s / 60)}分${s % 60}秒`);
 
 /** 使っている生成 AI と、つながっているか。設定と違うモデルが動いているときは、実際のモデルも出す */
@@ -588,7 +662,15 @@ function turns(messages: Message[]) {
 }
 
 /** 答えの下に出す、できたファイルに必要なもの */
-type Results = { files: FileRow[]; locked: boolean; onPreview: (name: string) => void; onReceive: (name: string) => void };
+type Results = {
+  files: FileRow[];
+  locked: boolean;
+  onPreview: (name: string) => void;
+  onReceive: (name: string) => void;
+  onReceiveAll: (names: string[]) => void;
+  onRevert: (row: FileRow) => void;
+  onReuse: (text: string) => void;
+};
 
 /** 新しいものほど上に出す。いちばん新しい依頼は開いておき、前の依頼は折りたたむ */
 function Log({ messages, busy, ...results }: { messages: Message[]; busy: boolean } & Results) {
@@ -620,17 +702,20 @@ function Log({ messages, busy, ...results }: { messages: Message[]; busy: boolea
 }
 
 /** 依頼は、返答を下まで読んでいる間も上に残す。いちばん新しい返答（終わったあとは最後の答え）だけを出し、それより前の返答と操作の履歴は「途中の経過」に新しい順でまとめる */
-function TurnView({ turn, busy, files, locked, onPreview, onReceive }: { turn: Turn; busy: boolean } & Results) {
+function TurnView({ turn, busy, files, locked, onPreview, onReceive, onReceiveAll, onRevert, onReuse }: { turn: Turn; busy: boolean } & Results) {
   const latest = turn.replies.findLast((m) => m.who !== "step");
   const steps = turn.replies.filter((m) => m !== latest);
-  const made = files.filter((f) => f.ok && turn.files?.includes(f.name));
+  const made = files.filter((f) => f.ok && f.status !== "元のまま" && turn.files?.includes(f.name));
   return (
     <>
       {turn.request !== undefined && (
         <div className="sticky top-0 bg-white pb-2">
-          <div className="request max-h-32 overflow-y-auto rounded-lg bg-brand-soft px-4 py-2.5 break-words whitespace-pre-wrap">
-            <span className="mr-2 font-bold text-brand">依頼</span>
-            {turn.request}
+          <div className="flex items-start rounded-lg bg-brand-soft pr-1">
+            <div className="request max-h-32 min-w-0 flex-1 overflow-y-auto py-2.5 pl-4 break-words whitespace-pre-wrap">
+              <span className="mr-2 font-bold text-brand">依頼</span>
+              {turn.request}
+            </div>
+            <IconButton icon="reuse" label="この依頼を直して、もう一度使う" className="mt-1" disabled={busy} onClick={() => onReuse(turn.request!)} />
           </div>
         </div>
       )}
@@ -644,12 +729,20 @@ function TurnView({ turn, busy, files, locked, onPreview, onReceive }: { turn: T
         ))}
         {made.length > 0 && (
           <div className="made rounded-lg bg-brand-soft px-4 py-2.5">
-            <h3 className="font-bold text-brand">できたファイル</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="flex-1 font-bold text-brand">できたファイル</h3>
+              {made.length > 1 && (
+                <button type="button" className={`${sub} bg-white`} disabled={locked} onClick={() => onReceiveAll(made.map((f) => f.name))}>
+                  {made.length}個をまとめて受け取る（ZIP）
+                </button>
+              )}
+            </div>
             {made.map((f) => (
               <div key={f.name} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1">
                 <span className="flex-1 basis-60 break-all">
                   {f.name} <span className="text-sm whitespace-nowrap text-neutral-600">（{f.status}）</span>
                 </span>
+                {f.status === "変更" && <IconButton icon="undo" label="渡したときの中身に戻す" about={f.name} disabled={locked} onClick={() => onRevert(f)} />}
                 <IconButton icon="eye" label="中身を見る" about={f.name} disabled={!previewable(f.name)} onClick={() => onPreview(f.name)} />
                 <button type="button" className={main} aria-label={`${f.name} を受け取る`} disabled={locked} onClick={() => onReceive(f.name)}>
                   受け取る
@@ -684,11 +777,9 @@ function Step({ text, at = 0 }: Message) {
   );
 }
 
-/** 答えは HTML として扱わず、文字のまま出す。太字の記号だけを読みやすくする */
 function Bubble({ who, text, latest }: Message & { latest: boolean }) {
   const look = who === "system" ? "bg-amber-100" : latest ? "border-2 border-brand" : "bg-neutral-100 text-neutral-600";
-  const parts = who === "agent" ? plainText(text).split(/\*\*([^*\n]+)\*\*/) : [text];
-  return <div className={`bubble rounded-lg px-4 py-2.5 break-words whitespace-pre-wrap ${look}`}>{parts.map((p, i) => (i % 2 ? <strong key={i}>{p}</strong> : p))}</div>;
+  return <div className={`bubble rounded-lg px-4 py-2.5 break-words ${who === "agent" ? "" : "whitespace-pre-wrap"} ${look}`}>{who === "agent" ? <Answer text={text} copy={latest} /> : text}</div>;
 }
 
 function Ask({ question, onClose, onPick }: { question: Question; onClose: () => void; onPick: (run: () => Promise<void>) => void }) {
