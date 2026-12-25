@@ -93,9 +93,9 @@ def preview(n, *more):
         with tempfile.TemporaryDirectory() as d:
             if not more and ext(n) in TABLES: bases(n, d); more = ("diff", d)
             r = subprocess.run(["python3", "-I", "/opt/qwen/preview.py", ext(n), *more], input=b, capture_output=True, timeout=60, cwd="/tmp")
-    except subprocess.TimeoutExpired: raise Fail(413, "プレビューに時間がかかりすぎるため、やめました。受け取って確かめてください")
+    except subprocess.TimeoutExpired: raise Fail(413, "プレビューに時間がかかりすぎるため、やめました。ダウンロードして確かめてください")
     finally: PV.release()
-    if r.returncode or len(r.stdout) > MAX: raise Fail(409, "プレビューを作れませんでした。受け取って確かめてください")
+    if r.returncode or len(r.stdout) > MAX: raise Fail(409, "プレビューを作れませんでした。ダウンロードして確かめてください")
     return r.stdout
 def calc(n, dst):
     """xl calc を動かし、（終了コード、出力）を返す。中断や時間切れのときに、計算ソフトごと止められるようにする"""

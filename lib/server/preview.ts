@@ -32,12 +32,12 @@ const sheet = (s: Record<string, unknown>): Sheet => ({
 
 /** 受け取る前に見る、中身の簡単な表示。作業環境から返るものは信用せず、決まった形の文字と色だけを通す */
 export async function preview(s: Session, name: string): Promise<Preview> {
-  if (!previewable(name)) throw new Fail(415, "この種類のファイルはプレビューできません。受け取って確かめてください");
+  if (!previewable(name)) throw new Fail(415, "この種類のファイルはプレビューできません。ダウンロードして確かめてください");
   let d: Record<string, unknown>;
   try {
     d = JSON.parse((await desk(s, "GET", `/preview/${encodeName(name)}`)).toString()) ?? {};
   } catch (e) {
-    throw e instanceof Fail ? e : new Fail(502, "プレビューを作れませんでした。受け取って確かめてください");
+    throw e instanceof Fail ? e : new Fail(502, "プレビューを作れませんでした。ダウンロードして確かめてください");
   }
   if (d.kind === "table") return { kind: "table", sheets: list(d.sheets, 30).map(sheet), pictures: d.pictures === true, moreSheets: d.moreSheets === true, base: text(d.base, 130), gone: Array.isArray(d.gone) ? d.gone.slice(0, 30).map((n) => text(n, 100)) : [] };
   return { kind: "text", text: text(d.text, 60_000), more: d.more === true };

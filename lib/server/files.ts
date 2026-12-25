@@ -75,13 +75,13 @@ export function labelNote(s: Session, name: string) {
     const text = labelText(expected(s, name).labels);
     return text && !OFFICE.has(extension(name)) ? "付けられません" : text;
   } catch {
-    return "受け取るときに選択";
+    return "ダウンロードするときに選択";
   }
 }
 
 /** 結果を渡す前に、種類と秘密度ラベルを必ず確かめる。エージェントの言うことには頼らない */
 export async function fetchResult(s: Session, name: string, confirmed: boolean) {
-  if (!returnable(name)) throw new Fail(415, "この種類のファイルは受け取れません");
+  if (!returnable(name)) throw new Fail(415, "この種類のファイルはダウンロードできません");
   const path = `/files/${encodeName(name)}`;
   let data = await desk(s, "GET", path);
   const want = expected(s, name);

@@ -40,7 +40,10 @@ export function useNotice(busy: boolean | undefined, failed: boolean) {
   }, []);
 
   async function toggle() {
-    if (!on && (await Notification.requestPermission()) !== "granted") throw new Error("ブラウザの設定で、このページの通知が止められています。アドレスの左の印から許可してください");
+    if (!on && (await Notification.requestPermission()) !== "granted")
+      throw new Error(
+        "ブラウザがこのページの通知を止めています。シークレットウィンドウでは通知を使えないので、通常のウィンドウで開いてください。通常のウィンドウで出たときは、アドレスの左の印から通知を許可してください",
+      );
     localStorage.setItem(KEY, on ? "0" : "1");
     setOn(!on);
   }
