@@ -290,7 +290,7 @@ export function FileDesk() {
   }, []);
 
   return (
-    <div className={`mx-auto max-w-4xl px-5 leading-7 text-neutral-800 ${soon ? "pb-60" : "pb-28"}`}>
+    <div className={`mx-auto max-w-400 px-5 sm:px-8 leading-7 text-neutral-800 ${soon ? "pb-60" : "pb-28"}`}>
       <header className="mb-5 flex flex-wrap items-center gap-2 border-b-2 border-brand py-4">
         <h1 className="flex-1 text-xl font-bold">
           ファイルデスク <small className="font-normal text-neutral-500">試作</small>
@@ -416,7 +416,7 @@ export function FileDesk() {
               )}
             </h2>
             {/* ファイルがあるときは、左に一覧、右に渡す場所を並べる。狭い画面では上下にする */}
-            <div id="file-area" hidden={!shown} className={!shown ? "hidden" : some ? "grid gap-x-6 gap-y-3 sm:grid-cols-[minmax(0,1fr)_13rem]" : ""}>
+            <div id="file-area" hidden={!shown} className={!shown ? "hidden" : some ? "grid gap-x-6 gap-y-3 sm:grid-cols-[minmax(0,1fr)_13rem] lg:grid-cols-[minmax(0,1fr)_20rem]" : ""}>
               <div
                 id="drop"
                 className={`rounded-lg border-2 border-dashed text-center ${some ? "flex flex-col items-center justify-center gap-1.5 px-2 py-2 sm:order-last" : "space-y-2 px-4 py-5"} ${over ? "border-brand bg-brand-soft" : "border-neutral-300"}`}
@@ -600,7 +600,7 @@ export function FileDesk() {
         <footer className={`fixed inset-x-0 bottom-0 border-t text-sm ${state.ai ? "border-neutral-200 bg-white" : "border-amber-300 bg-amber-100"}`}>
           {soon && (
             <div id="soon" className="border-b border-amber-300 bg-amber-100">
-              <div className="mx-auto flex max-w-4xl flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
+              <div className="mx-auto flex max-w-400 flex-wrap items-center gap-x-4 gap-y-2 px-5 sm:px-8 py-3">
                 <div className="flex-1 basis-64">
                   {/* 残り時間は何度も変わるので、読み上げは最初の1文だけにする */}
                   <strong role="alert">まもなく、ファイルと会話が自動で消えます</strong>（あと{Math.ceil(state.left / 60)}分）
@@ -621,7 +621,7 @@ export function FileDesk() {
               </div>
             </div>
           )}
-          <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-x-4 px-5 py-2">
+          <div className="mx-auto flex max-w-400 flex-wrap items-center justify-between gap-x-4 px-5 sm:px-8 py-2">
             {state.ai ? (
               <>
                 <AiStatus ai={state.ai} />
