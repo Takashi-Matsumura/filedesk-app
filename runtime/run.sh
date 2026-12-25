@@ -47,10 +47,10 @@ start)
   docker run -d --name "$M" --network none --read-only --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --security-opt no-new-privileges --memory 256m --pids-limit 100 \
     --log-opt max-size=1m --log-opt max-file=3 --restart no -e RELAY="$RELAY" -e NET="$NET" ${LIMIT:+-e LIMIT=$LIMIT} -v /run/qwen:/run/qwen -v /var/run/docker.sock:/var/run/docker.sock "$MI" >/dev/null
   for i in $(seq 50); do call GET /workspaces >/dev/null 2>&1 && break; [ "$i" = 50 ] && { docker logs "$M" >&2; exit 1; }; sleep 0.2; done ;;
-web)   # Web アプリ。この Mac の 127.0.0.1:8120 だけで待ち受ける
+web)   # Web アプリ。この Mac の 127.0.0.1:8120 だけで待ち受ける。名前の問い合わせは Docker が代わりに外へ出し、通信の規則が効かないので、--dns で止める
   docker exec "$M" test -e /run/qwen/guard.ok 2>/dev/null || { echo "通信先を絞る規則が入っていません。先に run.sh start を実行してください" >&2; exit 1; }
   docker rm -f "$A" >/dev/null 2>&1 || true
-  docker run -d --name "$A" --network "$WNET" --user 1700:1500 -p 127.0.0.1:8120:8120 --read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m --memory-swap 512m --pids-limit 200 \
+  docker run -d --name "$A" --network "$WNET" --dns 127.0.0.1 --user 1700:1500 -p 127.0.0.1:8120:8120 --read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m --memory-swap 512m --pids-limit 200 \
     --log-opt max-size=1m --log-opt max-file=3 --restart no -v /run/qwen:/run/qwen:ro ${IDLE:+-e FILEDESK_IDLE=$IDLE} "$AI" >/dev/null ;;
 stop) docker rm -f "$A" "$M" >/dev/null 2>&1 || true ;;
 list) call GET /workspaces ;;
