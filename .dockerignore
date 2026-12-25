@@ -1,0 +1,9 @@
+.git
+.next
+node_modules
+.env*
+Dockerfile
+.dockerignore
+.DS_Store
+*.tsbuildinfo
+runtime

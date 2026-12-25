@@ -1,0 +1,61 @@
+import http from "node:http";
+import { Fail } from "./fail";
+
+const BASE = process.env.FILEDESK_RUN_DIR ?? "/run/qwen";
+export const MAX_FILE = 20 * 1024 * 1024;
+
+export type Workspace = { id: string; owner: string; password: string };
+export type FileInfo = { name: string; size: number; status: string };
+export type Message = { who: "user" | "agent" | "system"; text: string };
+export type DeskState = {
+  ready: boolean;
+  files: FileInfo[];
+  job: { state: "idle" | "busy"; steps: number; doing: string; messages: Message[] };
+};
+
+/** ソケットファイルの先のプログラムに頼む。作業環境から返るものは信用せず、大きさを制限する */
+function call(socketPath: string, method: string, path: string, body?: Buffer | string, key?: string): Promise<Buffer> {
+  const lost = () => new Fail(502, "作業環境につながりません。「終了」を押して、始めからやり直してください");
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? undefined : Buffer.from(body);
+    const req = http.request(
+      { socketPath, method, path, timeout: 90_000, agent: false, headers: { ...(key ? { "X-Key": key } : {}), ...(data ? { "Content-Length": data.length } : {}) } },
+      (res) => {
+        const parts: Buffer[] = [];
+        let size = 0;
+        res.on("data", (d: Buffer) => {
+          size += d.length;
+          if (size > MAX_FILE) {
+            reject(new Fail(413, "ファイルが大きすぎます"));
+            req.destroy();
+          } else parts.push(d);
+        });
+        res.on("error", () => reject(lost()));
+        res.on("end", () => {
+          const all = Buffer.concat(parts);
+          const code = res.statusCode ?? 502;
+          if (code < 300) return resolve(all);
+          let message = "処理に失敗しました";
+          try {
+            message = String(JSON.parse(all.toString()).error).slice(0, 200);
+          } catch {}
+          reject(new Fail([400, 404, 409, 413, 429, 503, 507].includes(code) ? code : 502, message));
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", () => reject(lost()));
+    req.end(data);
+  });
+}
+
+/** 管理役。できるのは、作業環境を作る・様子を見る・消すことだけ */
+export async function manager<T>(method: "GET" | "POST" | "DELETE", path: string, body?: object): Promise<T> {
+  return JSON.parse((await call(`${BASE}/manager.sock`, method, path, body && JSON.stringify(body))).toString()) as T;
+}
+
+/** 1人分の作業環境の窓口 */
+export const desk = (w: { id: string; key: string }, method: "GET" | "PUT" | "POST", path: string, body?: Buffer | string) =>
+  call(`${BASE}/ws/${w.id}/api.sock`, method, path, body, w.key);
+
+export const deskState = async (w: { id: string; key: string }) => JSON.parse((await desk(w, "GET", "/state")).toString()) as DeskState;

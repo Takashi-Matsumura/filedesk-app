@@ -1,0 +1,334 @@
+#!/usr/bin/python3
+"""Excel の確認用ツール。
+  xl info ファイル…          シート、数式、グラフ、マクロなどの有無を表示する
+  xl calc ファイル [保存先]   数式の計算結果を LibreOffice で求めてファイルに入れ、エラーを調べる
+  xl check 元 新             編集で失われたもの（グラフ、図形、ラベルなど）と、グラフや図形で隠れたセルがないかを調べる
+  xl restore 元 新           openpyxl で保存して消えた図形と、変わったグラフの見た目とピボットテーブルを、元のファイルから新へ戻す
+  xl move ファイル シート 列数 [行数]   シート上のグラフと図形を、右へ列数、下へ行数だけずらす（例: xl move a.xlsx 明細 1）
+  xl label 新 元…            元のファイルの秘密度ラベルを新へ付ける
+  xl convert 元 新           形式を変える（xls→xlsx、xlsx→pdf など）
+"""
+import collections, copy, os, posixpath, re, shutil, subprocess, sys, tempfile, zipfile
+import warnings; warnings.filterwarnings("ignore")
+from lxml import etree
+from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
+KINDS = [("グラフ", r"xl/charts/chart\d+\.xml", False), ("新しい形式のグラフ", r"xl/charts/chartEx\d+\.xml", True), ("画像", r"xl/media/", False), ("ピボットテーブル", r"xl/pivotTables/pivotTable\d+\.xml", False),
+         ("スライサー", r"xl/slicers/", True), ("マクロ", r"xl/vbaProject\.bin", False), ("フォーム部品", r"xl/ctrlProps/", True), ("外部リンク", r"xl/externalLinks/externalLink", False), ("コメント", r"xl/comments", False)]
+EXT = [("別シートを参照する入力規則", b"dataValidation"), ("拡張の条件付き書式", b"conditionalFormatting"), ("スパークライン", b"sparklineGroup")]
+def parts(p):
+    c = collections.Counter()
+    with zipfile.ZipFile(p) as z:
+        for n in z.namelist():
+            for k, pat, _ in KINDS:
+                if re.match(pat, n): c[k] += 1
+            if re.match(r"xl/worksheets/sheet\d+\.xml", n):   # Excel 独自の拡張部分に入っているもの
+                b = z.read(n)
+                for k, t in EXT: c[k] += len(re.findall(rb"<x14:" + t + rb"[ >]", b))
+            if re.match(r"xl/drawings/drawing\d+\.xml", n): c["図形"] += len(re.findall(rb"<(?:\w+:)?sp[ >]", z.read(n)))
+    return +c
+def book(p, **k): return load_workbook(p, keep_vba=p.lower().endswith("m"), **k)
+def die(m): print("xl: " + m, file=sys.stderr); sys.exit(2)
+def usable(p):
+    if not os.path.isfile(p): die(f"ファイルがありません: {p}")
+    if not zipfile.is_zipfile(p): die(f"{p} は xlsx/xlsm として開けません（古い .xls か、パスワード付きの可能性）。.xls は xl convert で変換してください")
+def soffice(fmt, src, dst):
+    with tempfile.TemporaryDirectory() as t:
+        i = os.path.join(t, "in" + os.path.splitext(src)[1]); shutil.copy(src, i); o = os.path.join(t, "out")
+        r = subprocess.run(["soffice", f"-env:UserInstallation=file://{t}/p", "--headless", "--convert-to", fmt, "--outdir", o, i], capture_output=True, text=True, timeout=180)
+        f = [os.path.join(o, x) for x in os.listdir(o)] if os.path.isdir(o) else []
+        if not f: die("LibreOffice で処理できませんでした: " + (r.stderr or r.stdout)[-300:])
+        shutil.copyfile(f[0], dst)
+def info(p):
+    usable(p); wb = book(p); c = parts(p); print(f"■ {p}")
+    for ws in wb.worksheets:
+        cells = [x for r in ws.iter_rows() for x in r if x.value is not None]; f = sum(x.data_type == "f" for x in cells)
+        ex = [n for n, v in (("数式", f), ("結合セル", len(ws.merged_cells.ranges)), ("入力規則", len(ws.data_validations.dataValidation)), ("条件付き書式", len(ws.conditional_formatting)), ("テーブル", len(ws.tables)), ("保護", ws.protection.sheet)) if v]
+        print(f"  シート「{ws.title}」 {ws.dimensions}{'' if ws.sheet_state == 'visible' else '（非表示）'} " + " ".join(f"{n}" + (f"{f}件" if n == "数式" else "") for n in ex))
+        for r in ws.iter_rows(max_row=min(ws.max_row, 5), max_col=min(ws.max_column, 12), values_only=True): print("    | " + " | ".join("" if v is None else str(v)[:24] for v in r))
+    if c: print("  含まれるもの: " + "、".join(f"{k}{v}" for k, v in c.items()))
+    lost = [k for k, _, l in KINDS if l and c[k] and k != "新しい形式のグラフ"] + [k for k, _ in EXT if c[k]]; back = [k for k in ("ピボットテーブル", "グラフ", "新しい形式のグラフ", "図形") if c[k]]
+    if back: print("  openpyxl で保存した後に xl restore で戻すもの: " + "、".join(back))
+    if lost: print("  openpyxl で失われ、戻せないもの: " + "、".join(lost))
+    l = labels(p); print("  秘密度ラベル: " + ("、".join(l.values()) if l else "なし"))
+def calc(p, dst=None):
+    """LibreOffice で計算した値だけを読み、元のファイルの書式は変えずに、計算結果をファイルに入れる"""
+    usable(p); dst = dst or p
+    with tempfile.TemporaryDirectory() as t:
+        q = os.path.join(t, "c.xlsx"); soffice("xlsx", p, q); v = load_workbook(q, data_only=True); wb = book(p); err = []; n = 0; vals = {}
+        for ws in wb.worksheets:
+            for r in ws.iter_rows():
+                for x in r:
+                    if x.data_type == "f":
+                        n += 1; y = v[ws.title][x.coordinate]; vals[ws.title, x.coordinate] = y.value
+                        if y.data_type == "e": err.append(f"{ws.title}!{x.coordinate} {y.value}")
+        inject(p, dst, vals)
+    print(f"数式 {n}件を計算しました" + (f"。エラー {len(err)}件: " + "、".join(err[:20]) if err else "。エラーなし")); sys.exit(bool(err))
+def inject(src, dst, vals):
+    import datetime
+    from openpyxl.utils.datetime import to_excel
+    M = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"; RN = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    with zipfile.ZipFile(src) as z:
+        rel = {r.get("Id"): r.get("Target") for r in etree.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
+        path = {}
+        for s in etree.fromstring(z.read("xl/workbook.xml")).iter(f"{{{M}}}sheet"):
+            t = rel[s.get(f"{{{RN}}}id")]; path[t.lstrip("/") if t.startswith("/") else "xl/" + t] = s.get("name")
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(dst))); os.close(fd)
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as o:
+            for i in z.infolist():
+                b = z.read(i)
+                if i.filename in path:
+                    root = etree.fromstring(b)
+                    for c in root.iter(f"{{{M}}}c"):
+                        if c.find(f"{{{M}}}f") is None: continue
+                        for e in c.findall(f"{{{M}}}v"): c.remove(e)
+                        x = vals.get((path[i.filename], c.get("r"))); c.attrib.pop("t", None)
+                        if x is None: continue
+                        if isinstance(x, bool): c.set("t", "b"); x = int(x)
+                        elif isinstance(x, (datetime.datetime, datetime.date, datetime.time, datetime.timedelta)): x = to_excel(x)
+                        elif isinstance(x, str): c.set("t", "e" if x.startswith("#") else "str")
+                        etree.SubElement(c, f"{{{M}}}v").text = str(x)
+                    b = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+                if i.filename == "xl/workbook.xml": b = re.sub(rb'\s+fullCalcOnLoad="(1|true)"', b"", b)
+                o.writestr(i, b)
+    os.chmod(tmp, 0o644); os.replace(tmp, dst)
+def check(a, b):
+    usable(a); usable(b); x, y = parts(a), parts(b); A, B = book(a), book(b); bad = [f"{k}: {v} → {y[k]}" for k, v in x.items() if y[k] < v]
+    bad += [f"シート「{n}」がなくなった" for n in A.sheetnames if n not in B.sheetnames]
+    for n in A.sheetnames:
+        if n not in B.sheetnames: continue
+        p, q = A[n], B[n]
+        for k, g in (("数式", lambda s: sum(c.data_type == "f" for r in s.iter_rows() for c in r)), ("結合セル", lambda s: len(s.merged_cells.ranges)), ("入力規則", lambda s: len(s.data_validations.dataValidation)), ("条件付き書式", lambda s: len(s.conditional_formatting)), ("テーブル", lambda s: len(s.tables))):
+            if g(q) < g(p): bad.append(f"シート「{n}」の{k}: {g(p)} → {g(q)}")
+        h = sorted(hidden(b, q) - hidden(a, p))
+        if h: bad.append(f"シート「{n}」で、グラフや図形の下に隠れたセル: {len(h)}個（{get_column_letter(h[0][1])}{h[0][0]} など）。xl move でずらせます")
+        if p.sheet_state != q.sheet_state: bad.append(f"シート「{n}」の表示状態が変わった")
+    ka, kb = Pack(a), Pack(b); pv = lambda k: sorted(v for n, v in k.f.items() if re.match(r"xl/pivot(Tables|Cache)/[^/]+\.xml$", n))
+    if x["ピボットテーブル"] and pv(ka) != pv(kb): bad.append("ピボットテーブルの内部情報が変わった。xl restore で戻してください")
+    fv = lambda k: (re.findall(rb"<fileVersion[^>]*>", k.f["xl/workbook.xml"]) or [None])[0]
+    if fv(ka) and not fv(kb): bad.append("ブック全体の情報が消えた。xl restore で戻してください")
+    if re.search(rb"[+-]\d\d:\d\dZ<", kb.f.get("docProps/core.xml", b"")): bad.append("更新日時の書き方が壊れている。Excel で修復の警告が出る")
+    la, lb = labels(a), labels(b)
+    if set(la) != set(lb): bad.append(f"秘密度ラベル: {'、'.join(la.values()) or 'なし'} → {'、'.join(lb.values()) or 'なし'}")
+    print("失われたものはありません" if not bad else "減ったもの・変わったもの:\n  " + "\n  ".join(bad)); sys.exit(bool(bad))
+# ---- ファイルの中身（部品と、部品どうしのつながり）を直接扱う ----
+M = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"; R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+PR = "http://schemas.openxmlformats.org/package/2006/relationships"; CT = "http://schemas.openxmlformats.org/package/2006/content-types"
+XD = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"; CP = "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"
+VT = "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"; CL = "http://schemas.microsoft.com/office/2020/mipLabelMetadata"
+ANC = [f"{{{XD}}}{k}" for k in ("twoCellAnchor", "oneCellAnchor", "absoluteAnchor")]
+def xml(e): return etree.tostring(e, xml_declaration=True, encoding="UTF-8", standalone=True)
+class Pack:
+    def __init__(s, p):
+        with zipfile.ZipFile(p) as z: s.f = {n: z.read(n) for n in z.namelist()}
+        s.p = p; s.ct = etree.fromstring(s.f["[Content_Types].xml"])
+    def rp(s, n): return posixpath.join(posixpath.dirname(n), "_rels", posixpath.basename(n) + ".rels")
+    def rels(s, n): return etree.fromstring(s.f[s.rp(n)]) if s.rp(n) in s.f else etree.Element(f"{{{PR}}}Relationships", nsmap={None: PR})
+    def to(s, n, r): t = r.get("Target"); return t.lstrip("/") if t.startswith("/") else posixpath.normpath(posixpath.join(posixpath.dirname(n), t))
+    def add(s, n, kind, target):
+        x = s.rels(n); used = {r.get("Id") for r in x}; i = next(f"rId{k}" for k in range(1, 9999) if f"rId{k}" not in used)
+        etree.SubElement(x, f"{{{PR}}}Relationship", Id=i, Type=kind, Target="/" + target); s.f[s.rp(n)] = xml(x); return i
+    def type(s, n):
+        for e in s.ct:
+            if e.get("PartName") == "/" + n: return e.get("ContentType")
+        for e in s.ct:
+            if (e.get("Extension") or "").lower() == n.rsplit(".", 1)[-1].lower(): return e.get("ContentType")
+    def put(s, n, b, t):
+        s.f[n] = b
+        if t and s.type(n) != t: etree.SubElement(s.ct, f"{{{CT}}}Override", PartName="/" + n, ContentType=t)
+    def drop(s, n):
+        for r in s.rels(n):
+            if r.get("TargetMode") != "External" and s.to(n, r) in s.f: s.drop(s.to(n, r))
+        s.f.pop(n, None); s.f.pop(s.rp(n), None)
+        for e in list(s.ct):
+            if e.get("PartName") == "/" + n: s.ct.remove(e)
+    def sheets(s):
+        w = "xl/workbook.xml"; r = {x.get("Id"): s.to(w, x) for x in s.rels(w)}
+        return {x.get("name"): r[x.get(f"{{{R}}}id")] for x in etree.fromstring(s.f[w]).iter(f"{{{M}}}sheet")}
+    def drawing(s, sheet):
+        for r in s.rels(sheet):
+            if r.get("Type").endswith("/drawing"): return s.to(sheet, r)
+    def save(s, dst):
+        s.f["[Content_Types].xml"] = xml(s.ct); fd, t = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(dst))); os.close(fd)
+        with zipfile.ZipFile(t, "w", zipfile.ZIP_DEFLATED) as o: [o.writestr(n, b) for n, b in s.f.items()]
+        os.chmod(t, 0o644); os.replace(t, dst)
+def take(src, n, dst, done):
+    """部品 n と、そこからつながる部品を dst へ写す。名前がぶつかるときは番号を変える"""
+    if n in done: return done[n]
+    m, k = n, 1
+    while m in dst.f: m = re.sub(r"\d*(\.\w+)$", lambda x: f"{k}{x[1]}", n); k += 1
+    done[n] = m; dst.put(m, src.f[n], src.type(n)); x = src.rels(n)
+    for r in x:
+        if r.get("TargetMode") != "External": r.set("Target", "/" + take(src, src.to(n, r), dst, done))
+    if len(x): dst.f[dst.rp(m)] = xml(x)
+    return m
+def hidden(p, ws):
+    """グラフや図形の下になっている、値の入ったセル"""
+    k = Pack(p); d = k.drawing(k.sheets()[ws.title]); out = set()
+    if not d: return out
+    cw = lambda c: ((ws.column_dimensions[get_column_letter(c)].width or 8.43) * 7 + 5) * 9525
+    rh = lambda r: (ws.row_dimensions[r].height or 15) * 12700
+    v = lambda e, n: int(e.find(f"{{{XD}}}{n}").text)
+    for a in etree.fromstring(k.f[d]):
+        f, t = a.find(f"{{{XD}}}from"), a.find(f"{{{XD}}}to")
+        if f is None: continue
+        c0, r0 = v(f, "col") + 1, v(f, "row") + 1
+        if t is not None: c1, r1 = v(t, "col") + (v(t, "colOff") > 0), v(t, "row") + (v(t, "rowOff") > 0)
+        else:
+            e = a.find(f"{{{XD}}}ext"); c1, r1 = c0, r0; x, y = v(f, "colOff") + int(e.get("cx")), v(f, "rowOff") + int(e.get("cy"))
+            while x > cw(c1): x -= cw(c1); c1 += 1
+            while y > rh(r1): y -= rh(r1); r1 += 1
+        out |= {(c.row, c.column) for r in ws.iter_rows(min_row=r0, max_row=min(r1, ws.max_row), min_col=c0, max_col=min(c1, ws.max_column)) for c in r if c.value not in (None, "")}
+    return out
+def refs(k, d): return sorted(f for r in k.rels(d) if "/chart" in r.get("Type") for f in re.findall(r"<(?:\w+:)?f>([^<]+)<", k.f[k.to(d, r)].decode()))
+def restore(a, b):
+    usable(a); usable(b); s, n = Pack(a), Pack(b); A = book(a); N = n.sheets(); done = {}; msg = []
+    for name, sp in s.sheets().items():
+        d = s.drawing(sp)
+        if not d: continue
+        if any(re.search(r"/(slicer|timeline|ctrlProp|control)s?$", r.get("Type")) for r in s.rels(sp)): die(f"シート「{name}」にはスライサーかフォーム部品があり、戻せません。元のファイルは編集せず、新しいファイルに結果を作ってください")
+        if name not in N: msg.append(f"シート「{name}」が新しいファイルにないため、戻していません"); continue
+        np = N[name]; old = n.drawing(np); extra = []; w = A[name]; nc = len(w._charts); ni = len(w._images)
+        if old:   # 編集で足されたグラフと画像は残す。openpyxl は、グラフ、画像の順に、元からあるものを先に書く
+            if old in done.values(): continue
+            root = etree.fromstring(n.f[old]); an = [x for x in root if x.tag in ANC]
+            pics = [x for x in an if x.find(f"{{{XD}}}pic") is not None]; ch = [x for x in an if x.find(f"{{{XD}}}graphicFrame") is not None]; extra = ch[nc:] + pics[ni:]
+            if len(ch) < nc or len(pics) < ni: msg.append(f"シート「{name}」: 編集で減ったグラフか画像も、元に戻しました")
+            keep = Pack.__new__(Pack); keep.f = dict(n.f); keep.ct = copy.deepcopy(n.ct)
+            if not extra and refs(s, d) != refs(n, old): msg.append(f"シート「{name}」: グラフが参照する範囲は、元のファイルのままです")
+            n.drop(old)
+        m = take(s, d, n, done)
+        if extra:
+            r = {x.get("Id"): x for x in keep.rels(old)}; t = etree.fromstring(n.f[m]); top = max([int(x.get("id")) for x in t.iter(f"{{{XD}}}cNvPr")] or [1]); got = {}
+            for x in extra:
+                for e in x.iter():
+                    if e.tag == f"{{{XD}}}cNvPr": top += 1; e.set("id", str(top))
+                    for k, i in list(e.attrib.items()):
+                        if k.startswith(f"{{{R}}}") and i in r: e.set(k, n.add(m, r[i].get("Type"), take(keep, keep.to(old, r[i]), n, got)))
+                t.append(x)
+            n.f[m] = xml(t); msg.append(f"シート「{name}」: 編集で足されたグラフ・画像 {len(extra)}個は、そのまま残しました")
+        q = n.rels(np); [q.remove(x) for x in list(q) if x.get("Type").endswith("/drawing")]; n.f[n.rp(np)] = xml(q)
+        i = n.add(np, R + "/drawing", m); e = etree.fromstring(n.f[np]); g = e.find(f"{{{M}}}drawing")
+        if g is None:
+            g = etree.Element(f"{{{M}}}drawing"); after = [x for x in e if etree.QName(x).localname in ("legacyDrawing", "legacyDrawingHF", "drawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst")]
+            after[0].addprevious(g) if after else e.append(g)
+        g.set(f"{{{R}}}id", i); n.f[np] = xml(e); msg.append(f"シート「{name}」のグラフと図形を戻しました")
+    pivots(s, n, N, done, msg); workbook(s, n); strings(n)
+    n.save(b); print("\n".join(msg or ["戻すものはありません"]))
+    if labels(a) and not labels(b): label(b, a)
+def pivots(s, n, N, done, msg):
+    """openpyxl はピボットテーブルの内部情報を書き直し、一部を消す。元の部品をそのまま戻す"""
+    P = R + "/pivotTable"; C = R + "/pivotCacheDefinition"; w = "xl/workbook.xml"; W = etree.fromstring(s.f[w]); src = W.find(f"{{{M}}}pivotCaches")
+    if src is None: return
+    names = [x for x, sp in s.sheets().items() if any(r.get("Type") == P for r in s.rels(sp))]; gone = [x for x in names if x not in N]
+    x = etree.fromstring(n.f[w]); q = n.rels(w); old = x.find(f"{{{M}}}pivotCaches")
+    for np in N.values():   # 新しいファイルの側のピボットテーブルを外す
+        e = n.rels(np); hit = [r for r in e if r.get("Type") == P]
+        for r in hit: t = n.to(np, r); n.f.pop(t, None); n.f.pop(n.rp(t), None); [n.ct.remove(c) for c in list(n.ct) if c.get("PartName") == "/" + t]; e.remove(r)
+        if hit: n.f[n.rp(np)] = xml(e)
+    for r in [r for r in q if r.get("Type") == C]: n.drop(n.to(w, r)); q.remove(r)
+    n.f[n.rp(w)] = xml(q); ids = {}
+    for name in names:
+        if name in gone: continue
+        for r in s.rels(s.sheets()[name]):
+            if r.get("Type") == P: n.add(N[name], P, take(s, s.to(s.sheets()[name], r), n, done))
+    new = etree.Element(f"{{{M}}}pivotCaches"); rel = {r.get("Id"): s.to(w, r) for r in s.rels(w)}
+    for c in src:
+        t = rel[c.get(f"{{{R}}}id")]
+        if t in done: e = etree.SubElement(new, f"{{{M}}}pivotCache"); e.set("cacheId", c.get("cacheId")); e.set(f"{{{R}}}id", n.add(w, C, done[t]))
+    if old is not None: old.getparent().replace(old, new) if len(new) else x.remove(old)
+    elif len(new):
+        after = [e for e in x if etree.QName(e).localname in ("smartTagPr", "smartTagTypes", "webPublishing", "fileRecoveryPr", "webPublishObjects", "extLst")]
+        after[0].addprevious(new) if after else x.append(new)
+    n.f[w] = xml(x)
+    if len(names) > len(gone): msg.append("ピボットテーブルを戻しました（集計の値は、Excel で「更新」するまで元のまま）")
+    if gone: msg.append("ピボットテーブルのあるシートがなくなっています: " + "、".join(gone))
+def workbook(s, n):
+    """ブック全体の情報（作った Excel の版など）を元に戻す。openpyxl は一部を消す"""
+    w = "xl/workbook.xml"; o, x = etree.fromstring(s.f[w]), etree.fromstring(n.f[w]); q = lambda e, k: e.find(f"{{{M}}}{k}")
+    same = [e.get("name") for e in q(o, "sheets")] == [e.get("name") for e in q(x, "sheets")]
+    order = ["fileVersion", "fileSharing", "workbookPr", "AlternateContent", "revisionPtr", "workbookProtection", "bookViews", "sheets", "functionGroups", "externalReferences", "definedNames", "calcPr", "oleSize", "customWorkbookViews", "pivotCaches"]
+    for k in ["sheets", "externalReferences", "definedNames", "pivotCaches"] + ([] if same else ["bookViews"]):   # 編集で変わるものは、新しいファイルのほうを使う
+        a, b = q(o, k), q(x, k)
+        if a is not None and b is not None: o.replace(a, b)
+        elif a is not None: o.remove(a)
+        elif b is not None:
+            after = [e for e in o if isinstance(e.tag, str) and (etree.QName(e).localname not in order or order.index(etree.QName(e).localname) > order.index(k))]
+            after[0].addprevious(b) if after else o.append(b)
+    ids = {r.get("Id") for r in n.rels(w)}
+    for e in list(o.iter(f"{{{M}}}ext")):   # つながり先がなくなった拡張部分は外す
+        if any(k.startswith(f"{{{R}}}") and v not in ids for y in e.iter() for k, v in y.attrib.items()): e.getparent().remove(e)
+    c, d = q(o, "calcPr"), q(x, "calcPr")
+    if c is not None and d is not None and d.get("fullCalcOnLoad"): c.set("fullCalcOnLoad", "1")
+    n.f[w] = xml(o)
+    if "docProps/app.xml" in s.f and "docProps/app.xml" in n.f and same: n.f["docProps/app.xml"] = s.f["docProps/app.xml"]
+def strings(n):
+    """セルに直接書かれた文字列を、Excel が保存するときと同じ、文字列の一覧（sharedStrings）へ移す"""
+    p = "xl/sharedStrings.xml"; t = etree.fromstring(n.f[p]) if p in n.f else etree.Element(f"{{{M}}}sst", nsmap={None: M}); seen = {}; k = len(t); hit = 0
+    for sp in n.sheets().values():
+        if not sp.startswith("xl/worksheets/"): continue
+        e = etree.fromstring(n.f[sp]); h = 0
+        for c in e.iter(f"{{{M}}}c"):
+            i = c.find(f"{{{M}}}is")
+            if c.get("t") != "inlineStr" or i is None: continue
+            key = b"".join(etree.tostring(y, method="c14n") for y in i)
+            if key not in seen:
+                seen[key] = k; k += 1; si = etree.SubElement(t, f"{{{M}}}si"); [si.append(copy.deepcopy(y)) for y in i]
+            c.remove(i); c.set("t", "s"); etree.SubElement(c, f"{{{M}}}v").text = str(seen[key]); h += 1
+        if h: n.f[sp] = xml(e); hit += h
+    if not hit: return
+    t.attrib.pop("count", None); t.attrib.pop("uniqueCount", None); new = p not in n.f
+    n.put(p, xml(t), "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml")
+    if new: n.add("xl/workbook.xml", R + "/sharedStrings", p)
+def move(p, sheet, dc, dr=0):
+    usable(p); k = Pack(p); d = k.sheets().get(sheet) or die(f"シートがありません: {sheet}"); d = k.drawing(d) or die("グラフも図形もありません"); x = etree.fromstring(k.f[d]); n = 0
+    for a in x:
+        for q in ("from", "to"):
+            e = a.find(f"{{{XD}}}{q}")
+            if e is None: continue
+            n += q == "from"
+            for t, v in (("col", int(dc)), ("row", int(dr))): c = e.find(f"{{{XD}}}{t}"); c.text = str(max(0, int(c.text) + v))
+    k.f[d] = xml(x); k.save(p); print(f"{n}個をずらしました")
+def props(k):
+    """秘密度ラベル。保存先は2種類（docProps/custom.xml と docMetadata/LabelInfo.xml）あり、どちらか片方だけのファイルもある"""
+    c = etree.fromstring(k.f["docProps/custom.xml"]) if "docProps/custom.xml" in k.f else None
+    l = etree.fromstring(k.f["docMetadata/LabelInfo.xml"]) if "docMetadata/LabelInfo.xml" in k.f else None
+    return c, l, [x for x in (c if c is not None else []) if (x.get("name") or "").startswith("MSIP_Label_")]
+def labels(p):
+    c, l, ps = props(Pack(p)); v = {x.get("name")[11:].lower(): "".join(x.itertext()) for x in ps}; out = {}
+    for x in (l if l is not None else []):
+        if x.tag == f"{{{CL}}}label" and x.get("enabled") == "1" and x.get("removed", "0") != "1": i = x.get("id").strip("{}").lower(); out[i] = i
+    if l is None or not out: out.update({k[:36]: k[:36] for k, y in v.items() if k.endswith("_enabled") and y.lower() == "true"})
+    return {i: v.get(i + "_name", n) for i, n in out.items()}
+def label(new, *src):
+    [usable(x) for x in (new, *src)]; ls = {x: labels(x) for x in src}; kinds = {frozenset(v) for v in ls.values() if v}
+    if not kinds: print("元のファイルに秘密度ラベルはありません"); return
+    if len(kinds) > 1: die("元のファイルの秘密度ラベルが違います。どれに合わせるかを利用者に確かめ、そのファイルだけを元に指定してください: " + "、".join(f"{x}={'、'.join(v.values()) or 'なし'}" for x, v in ls.items()))
+    one = next(x for x in src if ls[x]); have = labels(new)
+    if have and set(have) != set(ls[one]): die(f"{new} には、すでに別の秘密度ラベル（{'、'.join(have.values())}）が付いています")
+    if have: print("秘密度ラベルは、すでに同じものが付いています"); return
+    s, n = Pack(one), Pack(new); _, l, ps = props(s); RT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties"
+    if ps:
+        c, _, old = props(n); fresh = c is None
+        if fresh: c = etree.Element(f"{{{CP}}}Properties", nsmap={None: CP, "vt": VT})
+        [c.remove(x) for x in old]; top = max([int(x.get("pid")) for x in c] or [1])
+        for x in ps: top += 1; x = copy.deepcopy(x); x.set("pid", str(top)); c.append(x)
+        n.put("docProps/custom.xml", xml(c), "application/vnd.openxmlformats-officedocument.custom-properties+xml")
+        if fresh: root(n, RT, "docProps/custom.xml")
+    if l is not None:
+        n.put("docMetadata/LabelInfo.xml", s.f["docMetadata/LabelInfo.xml"], "application/vnd.ms-office.classificationlabels+xml")
+        root(n, "http://schemas.microsoft.com/office/2020/02/relationships/classificationlabels", "docMetadata/LabelInfo.xml")
+    n.save(new); print(f"秘密度ラベル「{'、'.join(ls[one].values())}」を付けました")
+def root(k, kind, target):
+    x = etree.fromstring(k.f["_rels/.rels"])
+    if any(r.get("Type") == kind for r in x): return
+    used = {r.get("Id") for r in x}; etree.SubElement(x, f"{{{PR}}}Relationship", Id=next(f"rId{i}" for i in range(1, 999) if f"rId{i}" not in used), Type=kind, Target=target); k.f["_rels/.rels"] = xml(x)
+a = sys.argv[1:]
+if len(a) >= 2 and a[0] == "info": [info(p) for p in a[1:]]
+elif len(a) in (2, 3) and a[0] == "calc": calc(*a[1:])
+elif len(a) == 3 and a[0] == "check": check(*a[1:])
+elif len(a) == 3 and a[0] == "restore": restore(*a[1:])
+elif len(a) in (4, 5) and a[0] == "move": move(*a[1:])
+elif len(a) >= 3 and a[0] == "label": label(*a[1:])
+elif len(a) == 3 and a[0] == "convert": soffice(os.path.splitext(a[2])[1].lstrip("."), a[1], a[2]); print("保存しました: " + a[2])
+else: print(__doc__); sys.exit(2)
