@@ -7,7 +7,6 @@ const ICONS = {
   restart: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5",
   trash: "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v5M14 11v5",
   download: "M12 3v12M7 10l5 5 5-5M4 20h16",
-  swap: "M4 8h14M14 4l4 4-4 4M20 16H6M10 12l-4 4 4 4",
   undo: "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3",
   reuse: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z",
   copy: "M9 9h11v12H9zM5 15H4V3h11v2",
@@ -31,8 +30,24 @@ export function Tip({ id, align = "right", children }: { id?: string; align?: "l
   );
 }
 
-/** 補助の操作。目立たせず、アイコンだけにする。danger は、作業を止めるなど、すぐに見つけてほしいものを赤く大きくする。about は、同じボタンが並ぶときに読み上げで区別するためのもの */
-export function IconButton({ icon, label, about, align, danger, className = "", ...rest }: { icon: keyof typeof ICONS; label: string; about?: string; align?: "left" | "right"; danger?: boolean } & ComponentProps<"button">) {
+export function Icon({ name, className = "size-5" }: { name: keyof typeof ICONS; className?: string }) {
+  return (
+    <svg aria-hidden viewBox="0 0 24 24" className={`shrink-0 ${className}`} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      <path d={ICONS[name]} />
+    </svg>
+  );
+}
+
+/** 補助の操作。目立たせず、アイコンだけにする。danger は、消す、止めるなどを赤くする。止める印だけは、すぐに見つかるように大きくする。about は、同じボタンが並ぶときに読み上げで区別するためのもの */
+export function IconButton({
+  icon,
+  label,
+  about,
+  align,
+  danger,
+  className = "",
+  ...rest
+}: { icon: keyof typeof ICONS; label: string; about?: string; align?: "left" | "right"; danger?: boolean } & ComponentProps<"button">) {
   return (
     <span className={`group relative inline-block align-middle ${className}`}>
       <button
@@ -41,9 +56,7 @@ export function IconButton({ icon, label, about, align, danger, className = "", 
         className={`grid size-10 place-items-center rounded-md disabled:opacity-40 disabled:hover:bg-transparent ${danger ? "text-red-700 hover:bg-red-100" : "text-neutral-600 hover:bg-brand-soft hover:text-brand disabled:hover:text-neutral-600"}`}
         {...rest}
       >
-        <svg aria-hidden viewBox="0 0 24 24" className={danger ? "size-7" : "size-5"} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-          <path d={ICONS[icon]} />
-        </svg>
+        <Icon name={icon} className={icon === "stop" ? "size-7" : "size-5"} />
       </button>
       <Tip align={align}>{label}</Tip>
     </span>

@@ -4,6 +4,13 @@
   --font-sans: "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
   --color-brand: #217346;
   --color-brand-soft: #e4f0eb;
+  --animate-appear: appear 300ms ease-out;
+  @keyframes appear {
+    from {
+      opacity: 0;
+      transform: translateY(0.5rem);
+    }
+  }
 }
 
 @layer base {

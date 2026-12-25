@@ -8,7 +8,7 @@ import { api, ApiError, message, post, type Ai, type FileRow, type Message, type
 import { BLANK, EXAMPLES, FILE_BLANK } from "./examples";
 import { useNotice } from "./notice";
 import { PreviewDialog } from "./preview-dialog";
-import { IconButton, main, sub, Tip } from "./ui";
+import { Icon, IconButton, main, sub, Tip } from "./ui";
 import { zip } from "./zip";
 
 /** 自動で終わるまでの残りがこの秒数になったら、目立つ案内を出す */
@@ -38,7 +38,6 @@ export function FileDesk() {
   useEffect(() => {
     if (asked) show();
   }, [asked]);
-  /** 例から入れたままの文章。書き換えていなければ、別の例と入れ替える */
   /** 例や前の依頼を入れた直後の文章と、その前に利用者が書いていた分 */
   const filled = useRef({ text: "", before: "" });
 
@@ -98,7 +97,7 @@ export function FileDesk() {
         text: e.message,
         choices:
           e.need === "confirm"
-            ? [{ label: "分かりました。受け取る", run: () => receive(name, "?ok=1") }]
+            ? [{ label: "分かりました。ダウンロードする", run: () => receive(name, "?ok=1") }]
             : e.choices.map((c) => ({
                 label: `${c.label}（${c.source} と同じ）`,
                 run: async () => {
@@ -118,7 +117,7 @@ export function FileDesk() {
       try {
         files.push({ name, data: new Uint8Array(await (await api("GET", `files/${encodeURIComponent(name)}`)).arrayBuffer()) });
       } catch (e) {
-        left.push(`${name}: ${e instanceof ApiError && e.need ? "秘密度ラベルの確認が必要なため、1つずつ受け取ってください" : message(e)}`);
+        left.push(`${name}: ${e instanceof ApiError && e.need ? "秘密度ラベルの確認が必要なため、1つずつダウンロードしてください" : message(e)}`);
       }
     const now = new Date();
     const two = (n: number) => String(n).padStart(2, "0");
@@ -153,18 +152,9 @@ export function FileDesk() {
     if (bad.length) throw new Error(bad.join("\n"));
   }
 
-  /** 1つだけ差し替える。違う名前のファイルを選んでも、一覧の名前のまま中身を入れ替える */
-  function swap(row: FileRow, file: File) {
-    if (extension(file.name) !== extension(row.name)) return setError(`「${row.name}」と同じ種類（.${extension(row.name)}）のファイルを選んでください`);
-    setQuestion({
-      text: `「${row.name}」の中身を、選んだ「${file.name}」に差し替えます。${row.status === "変更" ? "AI が直した内容も消えます。" : ""}`,
-      choices: [{ label: "差し替える", run: () => send([new File([file], row.name)], true) }],
-    });
-  }
-
   function askDelete(row: FileRow) {
     setQuestion({
-      text: `「${row.name}」を消します。元に戻せません。${waiting.includes(row) ? "この結果は、まだ受け取っていません。" : ""}`,
+      text: `「${row.name}」を消します。元に戻せません。${waiting.includes(row) ? "この結果は、まだダウンロードしていません。" : ""}`,
       choices: [
         {
           label: "消す",
@@ -180,7 +170,7 @@ export function FileDesk() {
   /** 渡されたときの中身に戻す */
   function askRevert(row: FileRow) {
     setQuestion({
-      text: `「${row.name}」を、渡したときの中身に戻します。AI が直した内容は消えます。${waiting.includes(row) ? "この結果は、まだ受け取っていません。" : ""}`,
+      text: `「${row.name}」を、渡したときの中身に戻します。AI が直した内容は消えます。${waiting.includes(row) ? "この結果は、まだダウンロードしていません。" : ""}`,
       choices: [
         {
           label: "渡したときに戻す",
@@ -273,7 +263,7 @@ export function FileDesk() {
   const busy = state?.job.state === "busy";
   /** 作られた・変わったのに、まだ受け取っていないファイル */
   const waiting = state?.files.filter((f) => f.ok && f.status !== "元のまま" && !f.got) ?? [];
-  const lost = waiting.length ? `まだ受け取っていない結果があります: ${waiting.map((f) => f.name).join("、")}` : "";
+  const lost = waiting.length ? `まだダウンロードしていない結果があります: ${waiting.map((f) => f.name).join("、")}` : "";
   const some = !!state?.files.length;
   const shown = open || !some || !!sending;
   /** 依頼文に残っている〔ファイル名〕と、そこに入れられるファイル。「AとB」の B には、A と同じものを出さない */
@@ -312,6 +302,7 @@ export function FileDesk() {
             <IconButton
               id="end"
               icon="trash"
+              danger
               label="終了してファイルを消す"
               disabled={working}
               onClick={() =>
@@ -343,7 +334,7 @@ export function FileDesk() {
           <p>Excel などのファイルを渡し、してほしいことを文章で書くと、AI が作業します。</p>
           <ul className="my-4 list-disc pl-6">
             <li>顧客情報、個人情報、パスワードなどは入れないでください。</li>
-            <li>終了するか、1時間使わないと、ファイルと会話は消えます。結果は先に受け取ってください。</li>
+            <li>終了するか、1時間使わないと、ファイルと会話は消えます。結果は先にダウンロードしてください。</li>
             <li>依頼する前にこの画面を閉じると、5分ほどで消えます。</li>
             <li>結果は、必ずご自身で確かめてから使ってください。</li>
           </ul>
@@ -468,7 +459,7 @@ export function FileDesk() {
                         </button>
                         <p className="flex flex-wrap gap-x-3 text-sm leading-5 text-neutral-600">
                           <span className={f.status === "元のまま" ? "" : "font-bold text-brand"}>{f.status}</span>
-                          {f.status !== "元のまま" && f.got && <span>受け取り済み</span>}
+                          {f.status !== "元のまま" && f.got && <span>ダウンロード済み</span>}
                           {f.label && <span>ラベル: {f.label}</span>}
                           <span className="whitespace-nowrap">{Math.ceil(f.size / 1024)} KB</span>
                         </p>
@@ -476,21 +467,8 @@ export function FileDesk() {
                       <div className="shrink-0 whitespace-nowrap">
                         {f.status === "変更" && <IconButton icon="undo" label="渡したときの中身に戻す" about={f.name} disabled={locked} onClick={() => askRevert(f)} />}
                         <IconButton icon="eye" label="中身を見る" about={f.name} disabled={!state.ready || !f.ok || !previewable(f.name)} onClick={() => setPreview(f.name)} />
-                        <IconButton icon="download" label="受け取る" about={f.name} disabled={locked || !f.ok} onClick={() => act(() => receive(f.name))} />
-                        <IconButton
-                          icon="swap"
-                          label={f.status === "新規" ? "差し替えられるのは、渡したファイルだけです" : "別のファイルに差し替える"}
-                          about={f.name}
-                          disabled={locked || f.status === "新規"}
-                          onClick={() => {
-                            const input = document.createElement("input");
-                            input.type = "file";
-                            input.accept = `.${extension(f.name)}`;
-                            input.onchange = () => input.files?.[0] && swap(f, input.files[0]);
-                            input.click();
-                          }}
-                        />
-                        <IconButton icon="trash" label="このファイルを消す" about={f.name} disabled={locked} onClick={() => askDelete(f)} />
+                        <IconButton icon="download" label="ダウンロード" about={f.name} disabled={locked || !f.ok} onClick={() => act(() => receive(f.name))} />
+                        <IconButton icon="trash" danger label="このファイルを消す" about={f.name} disabled={locked} onClick={() => askDelete(f)} />
                       </div>
                     </li>
                   ))}
@@ -504,77 +482,69 @@ export function FileDesk() {
             <h2 ref={place} id="request" className="mt-7 mb-2 scroll-mt-3 text-lg font-bold">
               2. 依頼
             </h2>
-            <div id="examples" className="mb-2 flex flex-wrap items-center gap-2 text-sm">
-              <span className="text-neutral-600">例から書く:</span>
-              {EXAMPLES.map((x) => (
-                <button
-                  key={x.label}
-                  type="button"
-                  title={x.text.replace("{file}", "ファイル")}
-                  onClick={() => fillExample(x.text)}
-                  className="rounded-full border border-neutral-300 px-3 py-0.5 hover:border-brand hover:bg-brand-soft hover:text-brand"
-                >
-                  {x.label}
+            {/* 作業中は次の依頼を書けないので、欄をたたんで隠す。書きかけの文章は残る。左右の余白は、選んだときの枠が切れないようにするため */}
+            <div
+              id="form"
+              inert={busy}
+              className={`-mx-1 grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none ${busy ? "grid-rows-[0fr] opacity-0" : "grid-rows-[1fr]"}`}
+            >
+              <div className="min-h-0 overflow-hidden px-1">
+                <div id="examples" className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+                  <span className="text-neutral-600">例から書く:</span>
+                  {EXAMPLES.map((x) => (
+                    <button
+                      key={x.label}
+                      type="button"
+                      title={x.text.replace("{file}", "ファイル")}
+                      onClick={() => fillExample(x.text)}
+                      className="rounded-full border border-neutral-300 px-3 py-0.5 hover:border-brand hover:bg-brand-soft hover:text-brand"
+                    >
+                      {x.label}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  id="text"
+                  ref={area}
+                  aria-label="依頼"
+                  rows={3}
+                  maxLength={8000}
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  onKeyDown={(e) => {
+                    // 変換を確定する Enter では送らない
+                    if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.nativeEvent.isComposing) return;
+                    e.preventDefault();
+                    if (!locked && text.trim()) void act(ask);
+                  }}
+                  placeholder="例: 状態が「未」の行だけを抜き出して、新しいファイルを作ってください"
+                  className="mb-2 w-full rounded-md border border-neutral-400 p-2"
+                />
+                {slot && picks.length > 0 && (
+                  <div id="picks" role="group" aria-label={`${slot[0]}に入れるファイル`} className="mb-3 flex max-h-40 flex-wrap items-center gap-2 overflow-y-auto text-sm">
+                    <span className="text-amber-800">{slot[0]}に入れるファイルを選ぶ:</span>
+                    {picks.map((f) => (
+                      <button
+                        key={f.name}
+                        type="button"
+                        title={f.name}
+                        onClick={() => pickFile(f.name)}
+                        className="max-w-full truncate rounded-md border border-brand px-3 py-1 text-brand hover:bg-brand-soft"
+                      >
+                        {f.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <button id="ask" className={main} disabled={locked || !text.trim()} onClick={() => act(ask)} title="⌘ または Ctrl を押しながら Enter でも依頼できます">
+                  依頼する
                 </button>
-              ))}
-            </div>
-            <textarea
-              id="text"
-              ref={area}
-              aria-label="依頼"
-              rows={3}
-              maxLength={8000}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => {
-                // 変換を確定する Enter では送らない
-                if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.nativeEvent.isComposing) return;
-                e.preventDefault();
-                if (!locked && text.trim()) void act(ask);
-              }}
-              placeholder="例: 状態が「未」の行だけを抜き出して、新しいファイルを作ってください"
-              className="mb-2 w-full rounded-md border border-neutral-400 p-2"
-            />
-            {slot && picks.length > 0 && (
-              <div id="picks" role="group" aria-label={`${slot[0]}に入れるファイル`} className="mb-3 flex max-h-40 flex-wrap items-center gap-2 overflow-y-auto text-sm">
-                <span className="text-amber-800">{slot[0]}に入れるファイルを選ぶ:</span>
-                {picks.map((f) => (
-                  <button
-                    key={f.name}
-                    type="button"
-                    title={f.name}
-                    onClick={() => pickFile(f.name)}
-                    className="max-w-full truncate rounded-md border border-brand px-3 py-1 text-brand hover:bg-brand-soft"
-                  >
-                    {f.name}
-                  </button>
-                ))}
+                <span id="blank" role="status" className="ml-3 text-sm text-amber-800">
+                  {BLANK.test(picks.length ? text.replace(new RegExp(FILE_BLANK, "g"), "") : text) && `${picks.length ? "ほかの" : ""}〔 〕の中を、ファイルに合わせて書き換えてください`}
+                </span>
               </div>
-            )}
-            <button id="ask" className={main} disabled={locked || !text.trim()} onClick={() => act(ask)} title="⌘ または Ctrl を押しながら Enter でも依頼できます">
-              依頼する
-            </button>
-            {busy && (
-              <IconButton
-                id="stop"
-                icon="stop"
-                label="作業を中断する"
-                align="left"
-                danger
-                className="ml-2"
-                disabled={working}
-                onClick={() =>
-                  act(async () => {
-                    await post("stop");
-                    await refresh();
-                  })
-                }
-              />
-            )}
-            <span id="blank" role="status" className="ml-3 text-sm text-amber-800">
-              {BLANK.test(picks.length ? text.replace(new RegExp(FILE_BLANK, "g"), "") : text) && `${picks.length ? "ほかの" : ""}〔 〕の中を、ファイルに合わせて書き換えてください`}
-            </span>
-            <div className="mt-4 mb-1 flex min-h-7 flex-wrap items-center gap-x-2">
+            </div>
+            <div key={busy ? "busy" : "idle"} className={`mb-1 flex min-h-7 flex-wrap items-center gap-x-2 ${busy ? "animate-appear motion-reduce:animate-none" : "mt-4"}`}>
               {(busy || !state.ready) && <span aria-hidden className="size-5 shrink-0 animate-spin rounded-full border-3 border-brand/25 border-t-brand motion-reduce:animate-pulse" />}
               <p id="doing" role="status" className="font-bold text-brand">
                 {busy ? `${state.job.doing}…（${state.job.steps}回目の操作）` : state.ready ? "" : "準備しています…"}
@@ -598,6 +568,22 @@ export function FileDesk() {
                   aria-pressed={notice.on}
                   align="left"
                   onClick={() => act(notice.toggle)}
+                />
+              )}
+              {busy && (
+                <IconButton
+                  id="stop"
+                  icon="stop"
+                  label="作業を中断する"
+                  align="left"
+                  danger
+                  disabled={working}
+                  onClick={() =>
+                    act(async () => {
+                      await post("stop");
+                      await refresh();
+                    })
+                  }
                 />
               )}
             </div>
@@ -822,8 +808,9 @@ function TurnView({ turn, busy, files, locked, onPreview, onReceive, onReceiveAl
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="flex-1 font-bold text-brand">できたファイル</h3>
               {made.length > 1 && (
-                <button type="button" className={`${sub} bg-white`} disabled={locked} onClick={() => onReceiveAll(made.map((f) => f.name))}>
-                  {made.length}個をまとめて受け取る（ZIP）
+                <button type="button" className={`${sub} inline-flex items-center gap-1.5 bg-white`} disabled={locked} onClick={() => onReceiveAll(made.map((f) => f.name))}>
+                  <Icon name="download" />
+                  {made.length}個をまとめてダウンロード（ZIP）
                 </button>
               )}
             </div>
@@ -834,8 +821,9 @@ function TurnView({ turn, busy, files, locked, onPreview, onReceive, onReceiveAl
                 </span>
                 {f.status === "変更" && <IconButton icon="undo" label="渡したときの中身に戻す" about={f.name} disabled={locked} onClick={() => onRevert(f)} />}
                 <IconButton icon="eye" label="中身を見る" about={f.name} disabled={!previewable(f.name)} onClick={() => onPreview(f.name)} />
-                <button type="button" className={main} aria-label={`${f.name} を受け取る`} disabled={locked} onClick={() => onReceive(f.name)}>
-                  受け取る
+                <button type="button" className={`${main} inline-flex items-center gap-1.5`} aria-label={`${f.name} をダウンロード`} disabled={locked} onClick={() => onReceive(f.name)}>
+                  <Icon name="download" />
+                  ダウンロード
                 </button>
               </div>
             ))}

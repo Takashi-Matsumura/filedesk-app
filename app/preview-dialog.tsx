@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { drawable, extension } from "@/lib/kinds";
 import type { Cell, Pictures, Preview, Sheet } from "@/lib/preview";
 import { api, message } from "./api-client";
-import { main, sub } from "./ui";
+import { Icon, main, sub } from "./ui";
 
 /** 受け取る前に中身を見る画面。中身は HTML として扱わず、文字と色、画像だけを出す */
 export function PreviewDialog({ name, canReceive, onReceive, onClose }: { name: string; canReceive: boolean; onReceive: () => void; onClose: () => void }) {
@@ -69,7 +69,7 @@ export function PreviewDialog({ name, canReceive, onReceive, onClose }: { name: 
     data.kind === "table" && drawing?.more && "グラフや図が多いため、一部だけ表示しています",
     data.kind === "table" && data.moreSheets && "シートが多いため、一部だけ表示しています",
     drawing === undefined && (data.kind === "table" ? "グラフや図を描いています…" : "ページの見た目を作っています…"),
-    drawing === null && (data.kind === "table" ? "グラフや図は表示できませんでした。受け取って確かめてください" : "ページの見た目は表示できませんでした。受け取って確かめてください"),
+    drawing === null && (data.kind === "table" ? "グラフや図は表示できませんでした。ダウンロードして確かめてください" : "ページの見た目は表示できませんでした。ダウンロードして確かめてください"),
     here.length > 0 && "グラフと図は LibreOffice で描画しています",
     look && extension(name) !== "pdf" && "このプレビューは LibreOffice で描画しています",
     data.kind === "table" && drawable(name) && "Excel での見た目とは、色や書式、グラフが少し違うことがあります",
@@ -183,8 +183,9 @@ export function PreviewDialog({ name, canReceive, onReceive, onClose }: { name: 
                 .map((n) => (`${n}`.endsWith("…") ? `${n} ` : `${n}。`))
                 .join("")}
           </p>
-          <button type="button" className={main} disabled={!canReceive} onClick={onReceive}>
-            受け取る
+          <button type="button" className={`${main} inline-flex items-center gap-1.5`} disabled={!canReceive} onClick={onReceive}>
+            <Icon name="download" />
+            ダウンロード
           </button>
           <button type="button" className={sub} onClick={onClose}>
             閉じる
