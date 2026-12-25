@@ -1,7 +1,8 @@
 """Web アプリの試験。./run.sh start と ./run.sh web のあと、openpyxl のある python3 で動かす。実際の利用者がいないときに行う"""
 import concurrent.futures as cf, http.client, io, json, os, pathlib, subprocess, sys, time, urllib.parse, zipfile
 from openpyxl import Workbook, load_workbook
-os.environ["DOCKER_HOST"] = f"unix://{pathlib.Path.home()}/.colima/{os.environ.get('FILEDESK_PROFILE', 'filedesk')}/docker.sock"; bad = 0; G = ["11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"]
+from where import ours
+bad = 0; G = ["11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"]
 def ok(n, c, x=""):
     global bad; bad += not c; print("OK  " if c else "NG  ", n, "" if c else str(x)[:500], flush=True)
 class C:
@@ -67,5 +68,5 @@ try:
     n = [f["name"] for f in a.state()["files"]]; ok("リンクや特殊なファイルは出さない", "p.txt" not in n and "f.csv" not in n and all(a.get(x)[0] in (404, 413, 415) for x in ("p.txt", "f.csv", "x.sh", "big.csv", "d")), n)
     print("--- 終わり"); t = a.sid; a.r("POST", "/api/end", {}); ok("終わると使えない", C(t).r("GET", "/api/state")[0] == 401 and c.state()["ready"])
 finally: [x.r("POST", "/api/end", {}) for x in (a, b, c)]
-left = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True).stdout.split(); ok("作業環境が残らない", set(left) == {"qw-manager", "qw-web"}, left)
+left = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True).stdout.split(); ok("作業環境が残らない", set(ours(left)) == {"qw-manager", "qw-web"}, left)
 print("--- 結果: " + ("すべて OK" if not bad else f"NG {bad}件")); sys.exit(bool(bad))

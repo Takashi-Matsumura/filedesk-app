@@ -80,4 +80,36 @@ W = read("本.xlsx", "xl/workbook.xml"); ok("ブック全体の情報を戻す",
 ok("文字列を一覧へ移しても値が同じ", s["表"]["A21"].value == " 前後の空白 " and s["足した"]["A1"].value == "n1" and s["表"]["A3"].value == "n1" and v["表"]["B21"].value == 28 and "inlineStr" not in read("本.xlsx", "xl/worksheets/sheet1.xml"), s["表"]["A21"].value)
 ok("更新日時を正しく書く", all(re.search(r"modified[^>]*>[-\dT:]+Z<", read(p, "docProps/core.xml")) for p in ("本.xlsx", "x.xlsx")), read("本.xlsx", "docProps/core.xml"))
 patch("本.xlsx", lambda d: d.__setitem__("docProps/core.xml", d["docProps/core.xml"].replace(b"Z</", b"+00:00Z</"))); c, t = xl("check", "元.xlsx", "本.xlsx"); ok("壊れた更新日時を見つける", c == 1 and "更新日時" in t, t)
+raw = lambda p: open(p, "rb").read()
+wb = Workbook(); w = wb.active; w["A1"] = 0.1; w["A2"] = 0.2; w["B1"] = "=A1+A2"; w["B2"] = '=IF(A1>1,"大","")'; w["B3"] = "=A1<A2"; w["B4"] = "=DATE(2026,4,1)"; w["B4"].number_format = "yyyy-mm-dd"; w["B5"] = '="x"&A1'; wb.save("計算.xlsx")
+b0 = raw("計算.xlsx"); c, t = xl("calc", "計算.xlsx"); b1 = raw("計算.xlsx"); ok("計算結果がなければ書き込む", c == 0 and b0 != b1 and "書き込んでいません" not in t and abs(load_workbook("計算.xlsx", data_only=True).active["B1"].value - 0.3) < 1e-9, t)
+c, t = xl("calc", "計算.xlsx"); ok("計算結果が同じなら、ファイルを変えない", c == 0 and raw("計算.xlsx") == b1 and "書き込んでいません" in t, t)
+c, t = xl("calc", "計算.xlsx", "写し.xlsx"); ok("計算結果が同じでも、別の保存先には作る", c == 0 and raw("写し.xlsx") == b1 == raw("計算.xlsx"), t)
+wb = load_workbook("計算.xlsx"); wb.active["A2"] = 5; wb.save("計算.xlsx"); c, t = xl("calc", "計算.xlsx"); ok("値を直して保存したあとは、計算し直して書き込む", c == 0 and "書き込んでいません" not in t and abs(load_workbook("計算.xlsx", data_only=True).active["B1"].value - 5.1) < 1e-9, t)
+def total(p, f):
+    wb = Workbook(); w = wb.active; w.title = "集計"
+    for r in range(2, 5):
+        for c in range(2, 5): w.cell(r, c, r * c)
+    for k, v in f.items(): w[k] = v
+    wb.save(p); return xl("calc", p)
+GOOD = {**{f"{c}5": f"=SUM({c}2:{c}4)" for c in "BCD"}, **{f"E{r}": f"=SUM(B{r}:D{r})" for r in range(2, 6)}}
+c, t = total("合計.xlsx", GOOD); ok("正しい合計には何も言わない", c == 0 and "要確認" not in t, t)
+c, t = total("合計.xlsx", {**GOOD, "C5": "=SUM(B2:C4)", "D5": "=SUM(B2:D4)"}); ok("隣の列まで足した合計を見つける", "2件" in t and "集計!C5" in t and "集計!D5" in t and "集計!B5 =" not in t and "集計!E5" not in t, t)
+c, t = total("合計.xlsx", {**GOOD, "E3": "=SUM(B2:D3)"}); ok("隣の行まで足した合計を見つける", "1件" in t and "集計!E3" in t, t)
+c, t = total("合計.xlsx", {**GOOD, "C5": "=SUM(C2:C3)"}); ok("足し忘れた行を見つける", "1件" in t and "集計!C5" in t, t)
+c, t = total("合計.xlsx", {**GOOD, "E5": "=SUM(B2:D4)"}); ok("表全体を足す総計には何も言わない", "要確認" not in t, t)
+c, t = total("合計.xlsx", {**GOOD, **{f"{c}6": f"=SUM($B5:{c}5)" for c in "BCD"}, **{f"F{r}": f"=SUM(E$2:E{r})" for r in range(2, 5)}}); ok("累計には何も言わない", "要確認" not in t, t)
+def cond(*f):
+    wb = Workbook(); w = wb.active; w.title = "明細"
+    for d in ((2026, 4, 1), (2026, 4, 30), (2026, 5, 1)): w.append([__import__("datetime").datetime(*d), 10])
+    s = wb.create_sheet("集計"); s["A1"] = __import__("datetime").datetime(2026, 4, 1); s["A2"] = __import__("datetime").datetime(2026, 4, 30)
+    for i, c in enumerate(f, 1): s.cell(i, 3, "=SUMIFS(明細!$B:$B, " + ", ".join("明細!$A:$A, " + x for x in c) + ")")
+    wb.save("条件.xlsx"); return xl("calc", "条件.xlsx")[1]
+for n, c in (("文字の日付", ('">2026-04-01"', '"<=2026-04-30"')), ("斜線の日付", ('">2026/4/1"', '"<=2026/4/30"')), ("つないだ日付", ('">"&"2026-04-01"', '"<="&"2026-04-30"')), ("DATE", ('">"&DATE(2026,4,1)', '"<"&DATE(2026,5,1)')), ("セルの日付", ('">"&$A$1', '"<="&$A$2'))):
+    t = cond(c); ok(f"月の初日が抜ける条件を見つける（{n}）", "1件" in t and "初日のデータが入りません" in t and "集計!C1" in t, t)
+for n, c in (("文字の日付", ('">=2026-04-01"', '"<2026-04-30"')), ("EOMONTH", ('">="&A1', '"<"&EOMONTH(A1,0)')), ("セルの日付", ('">="&A1', '"<"&A2'))):
+    t = cond(c); ok(f"月の末日が抜ける条件を見つける（{n}）", "1件" in t and "末日のデータが入りません" in t, t)
+t = cond(('">=2026-04-01"', '"<=2026-05-01"')); ok("次の月の初日が混ざる条件を見つける", "1件" in t and "次の月の初日" in t, t)
+t = cond(('">=2026-04-01"', '"<=2026-04-30"'), ('">=2026-04-01"', '"<2026-05-01"'), ('">2026-03-31"', '"<2026-05-01"'), ('">="&DATE(2026,4,1)', '"<"&DATE(2026,5,1)'), ('">="&A1', '"<="&EOMONTH(A1,0)'), ('">="&A1', '"<"&EOMONTH(A1,0)+1'), ('">=2026-04-01"', '"<=2026-04-01"'), ('"<>2026-04-01"',), ('">2026-04-10"', '"<2026-04-20"'))
+ok("正しい条件には何も言わない", "要確認" not in t and "エラーなし" in t, t)
 print("すべて OK" if not bad else f"NG {bad}件"); raise SystemExit(bool(bad))

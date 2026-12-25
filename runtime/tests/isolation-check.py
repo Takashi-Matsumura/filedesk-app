@@ -1,7 +1,8 @@
 """作業環境の分離の試験。2人分の作業環境が互いに見えないこと、消したあとに何も残らないこと、管理役が余計な頼みを断ることを調べる。
 使い方: ./run.sh start のあと python3 tests/isolation-check.py（作業環境が1つもない状態で動かす）"""
 import concurrent.futures as cf, json, os, pathlib, secrets, subprocess, sys
-H = pathlib.Path(__file__).resolve().parent.parent; P = os.environ.get("FILEDESK_PROFILE", "filedesk"); os.environ["DOCKER_HOST"] = f"unix://{pathlib.Path.home()}/.colima/{P}/docker.sock"; bad = 0
+H = pathlib.Path(__file__).resolve().parent.parent; bad = 0
+from where import COLIMA, ours, vm
 def sh(*a, i=None, t=120, cwd=None): return subprocess.run(a, input=i, capture_output=True, text=True, timeout=t, cwd=cwd)
 def D(*a, **k): return sh("docker", *a, **k)
 def ok(n, c, x=""):
@@ -9,7 +10,6 @@ def ok(n, c, x=""):
 def call(m, p, b=None):
     r = D("exec", "qw-manager", "python3", "-I", "/opt/manager.py", "call", m, p, *([b if isinstance(b, str) else json.dumps(b)] if b is not None else [])); return r.returncode == 0, json.loads(r.stdout or "{}")
 def inn(w, c, **k): return D("exec", "-i", "qw-" + w["id"], "bash", "-c", c, **k)
-def vm(c, i="", t=300): return sh("colima", "ssh", "-p", P, "--", "sudo", "sh", "-c", c, i=i, t=t, cwd="/")
 # Web アプリの立場: Docker は使えず、グループ 1500 だけを持つ
 WEB = ["run", "--rm", "-i", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--log-driver", "none", "-v", "/run/qwen:/run/qwen:ro", "--entrypoint", "python3"]
 def web(code, user="1700:1500"): return D(*WEB, "--user", user, "qwen-workspace:dev", "-", i=code)
@@ -40,7 +40,7 @@ try:
         ok(f"{k}: 自分の目印は見つかる（調べ方の確認）", all(x in mine for x in ("/work/秘密.txt", "/tmp/", "/dev/shm/")) and len(mine.split()) >= 5, mine); ok(f"{k}: 相手の目印は見つからない", his.strip() == "", his[:300])
         r = inn(w, f"grep -c {W[o]['id']} /proc/mounts /proc/self/mountinfo; ls /run/qwen /run/pub /var/run/docker.sock; find / -name '*.sock' 2>/dev/null").stdout.split()
         ok(f"{k}: 見えるソケットは自分の2つだけ", sorted(x for x in r if x.endswith(".sock")) == ["/run/api/api.sock", "/run/gate/gate.sock"] and "/proc/mounts:0" in r and "/proc/self/mountinfo:0" in r, r)
-        ok(f"{k}: ネットワークは自分の中だけ", inn(w, "cat /proc/net/dev | tail -n +3 | cut -d: -f1").stdout.split() == ["lo"])
+        ok(f"{k}: ネットワークは自分の中だけ", (n := inn(w, "for i in /sys/class/net/*/flags; do [ $(( $(cat $i) & 1 )) = 0 ] || basename $(dirname $i); done; tail -n +2 /proc/net/route; grep -v ' lo$' /proc/net/ipv6_route").stdout.split()) == ["lo"], n)   # 止まったままの装置（tunl0 など）は、Docker Desktop では初めから見える。動いている装置と、外への経路を調べる
     print("--- Web アプリの立場から")
     c = API + "".join(f'''
 print({n!r}, get("/run/qwen/ws/{W[s]['id']}/api.sock", {u!r}, {pw!r})[0])''' for n, s, u, pw in (("own-a", "a", "/state", a["password"]), ("own-b", "b", "/state", b["password"]), ("a-with-b", "a", "/state", b["password"]), ("none", "a", "/state", None), ("opencode", "a", "/api/session", a["password"])))
@@ -60,7 +60,9 @@ finally:
     for w in call("GET", "/workspaces")[1]:
         if w["owner"].startswith("check-"): call("DELETE", "/workspaces/" + w["id"])
 left = [x for x in D("ps", "-aq").stdout.split() if x not in before]; names = D("ps", "-a", "--format", "{{.Names}}").stdout.split() + D("volume", "ls", "-q").stdout.split()
-ok("コンテナと置き場が残らない", [n for n in names if n not in ("qw-manager", "qw-web")] == [], names); ok("ソケットの置き場が残らない", vm("ls /run/qwen/ws").stdout.strip() == "")
+ok("コンテナと置き場が残らない", [n for n in ours(names) if n not in ("qw-manager", "qw-web")] == [], names); ok("ソケットの置き場が残らない", vm("ls /run/qwen/ws").stdout.strip() == "")
+if not COLIMA:   # ほかの用途のデータまで読むことになり、スワップもあるため
+    print("--  飛ばした: 仮想マシンのファイルに目印が残らないこと（専用の仮想マシンでだけ調べる）"); print("--- 結果: " + ("飛ばしたもののほかは、すべて OK" if not bad else f"NG {bad}件")); sys.exit(bool(bad))
 # 目印は標準入力で渡す。コマンドに書くと、sudo がそのコマンドを記録し、それ自体が見つかってしまう
 r = vm("cat > /run/pat; grep -rslF -f /run/pat --exclude=pat --exclude-dir=proc --exclude-dir=sys /run /tmp /var /home /root /etc /mnt 2>/dev/null; rm /run/pat; echo done; swapon --show | wc -l", M["a"] + "\n" + M["b"] + "\n"); o = r.stdout.split(); ok("仮想マシンのファイルに目印が残らず、スワップもない", o == ["done", "0"], r.stdout + r.stderr)
 r = vm("cat > /run/pat; echo $(cat /run/pat) > /var/tmp/probe; grep -rslF -f /run/pat /var/tmp; rm /run/pat /var/tmp/probe", "probe" + M["a"] + "\n"); ok("（調べ方の確認）残っていれば見つかる", r.stdout.strip() == "/var/tmp/probe", r.stdout + r.stderr)

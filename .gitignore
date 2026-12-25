@@ -39,3 +39,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# 検証の結果と、Python が作るもの
+/bench/results/
+__pycache__/

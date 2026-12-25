@@ -1,16 +1,54 @@
 """作業環境の窓口。Web アプリから使えるのはここにある操作だけで、OpenCode の API（端末や設定の操作を含む）は渡さない。
   GET /state   PUT|GET /files/名前   POST /ask {"text"}   POST /stop   POST /label {"name","source"}"""
-import base64, hmac, http.client, http.server, json, os, re, signal, socketserver, stat, subprocess, threading, urllib.parse
-W = "/work"; SOCK = "/run/api/api.sock"; KEY = os.environ["OPENCODE_PASSWORD"]; OC = ("127.0.0.1", 4096); MAX = 20 << 20; LIMIT = 1200
+import base64, hashlib, hmac, http.client, http.server, json, os, re, signal, socketserver, stat, subprocess, threading, time, urllib.parse
+W = "/work"; SOCK = "/run/api/api.sock"; KEY = os.environ["OPENCODE_PASSWORD"]; OC = ("127.0.0.1", 4096); MAX = 20 << 20; LIMIT = 2400   # LIMIT は、1回の依頼を打ち切るまでの秒数
+AUTH = {"Authorization": "Basic " + base64.b64encode(("opencode:" + KEY).encode()).decode()}
 NAME = re.compile(r"[^/\\\x00-\x1f\x7f.][^/\\\x00-\x1f\x7f]{0,120}"); L = threading.RLock()
-DOING = {"read": "ファイルを読んでいます", "write": "ファイルを作っています", "edit": "ファイルを直しています", "shell": "処理を実行しています", "bash": "処理を実行しています"}
+DOING = {"read": "ファイルを読んでいます", "write": "ファイルを作っています", "edit": "ファイルを直しています", "shell": "処理を実行しています", "bash": "処理を実行しています", "execute": "処理を実行しています"}
+# 操作の履歴に出す名前。コマンドや内部の場所は出さない。成功したとは限らないので、「〜しました」とは書かない
+DID = {"read": "ファイルの読み取り", "write": "ファイルの作成", "edit": "ファイルの修正", "shell": "処理の実行", "bash": "処理の実行", "execute": "処理の実行"}
+XL = {"info": "Excel の中身の確認", "calc": "数式の計算", "check": "失われたものがないかの確認", "restore": "グラフなどの復元", "move": "グラフの移動", "label": "秘密度ラベルの設定", "convert": "形式の変換"}
+def did(q):
+    """操作1回分の、履歴に出す名前"""
+    st = q.get("state"); st = st if isinstance(st, dict) else {}; i = st.get("input"); c = i.get("command") if isinstance(i, dict) else None
+    x = [XL[k] for k in dict.fromkeys(re.findall(r"(?:^|[;&|\n]\s*)xl\s+(\w+)", c)) if k in XL] if isinstance(c, str) else []
+    return ("、".join(x) or DID.get(q.get("tool"), "作業")) + ("（失敗）" if st.get("status") == "error" else "")
 J = {"state": "idle", "steps": 0, "doing": "", "messages": []}; run = {"p": None, "sid": None, "stopped": False}
+# 使っている AI。name と model は設定、served は AI サーバーが実際に答えたモデル。state は checking / ok / other（設定と違うモデル） / down
+M = json.load(open("/opt/qwen/opencode/opencode.json"))["providers"]["local"]["models"]["qwen4"]; A = {"name": M["name"], "model": M["modelID"], "served": "", "state": "checking"}
+def watch():
+    while True:
+        c = http.client.HTTPConnection("127.0.0.1", 8110, timeout=5)
+        try:
+            c.request("GET", "/v1/models"); r = c.getresponse(); ids = [str(x["id"]) for x in json.loads(r.read(1 << 20))["data"]] if r.status == 200 else []
+            n = {"served": A["model"], "state": "ok"} if A["model"] in ids else {"served": "、".join(ids[:3])[:200], "state": "other"} if ids else {"served": "", "state": "down"}
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError): n = {"served": "", "state": "down"}
+        finally: c.close()
+        with L: A.update(n)
+        time.sleep(15 if n["state"] == "ok" else 5)
+# 依頼を始めた時刻と、AI が最後に反応した時刻
+C = {"start": 0.0, "last": 0.0}
+def events():
+    """OpenCode の通知を聞き続ける。考えている間も、文字が作られるたびに届くので、止まっていないことが分かる"""
+    while True:
+        c = http.client.HTTPConnection(*OC, timeout=5)
+        try:
+            c.request("GET", "/api/event", headers=AUTH); r = c.getresponse()
+            if c.sock: c.sock.settimeout(None)
+            while r.status == 200 and (l := r.readline(1 << 20)):
+                if not l.startswith(b"data:"): continue
+                try: e = json.loads(l[5:])
+                except ValueError: continue
+                if str(e.get("type")).startswith("session."): C["last"] = time.monotonic()
+        except (OSError, http.client.HTTPException, AttributeError): pass
+        finally: c.close()
+        time.sleep(1)
 class Fail(Exception):
     def __init__(s, code, msg): super().__init__(msg); s.code = code
 def git(*a): return subprocess.run(["git", "-C", W, *a], capture_output=True, timeout=30)
 def api(m, path):
     c = http.client.HTTPConnection(*OC, timeout=5)
-    try: c.request(m, path, headers={"Authorization": "Basic " + base64.b64encode(("opencode:" + KEY).encode()).decode()}); r = c.getresponse(); r.read(); return r.status
+    try: c.request(m, path, headers=AUTH); r = c.getresponse(); r.read(); return r.status
     except OSError: return 0
     finally: c.close()
 def name(q):
@@ -30,23 +68,69 @@ def read(n):
         if not stat.S_ISREG(s.st_mode): raise Fail(404, "ファイルがありません")
         if s.st_size > MAX: raise Fail(413, "ファイルが大きすぎます")
         return f.read(MAX)
+def books():
+    """作業フォルダの Excel と、その中身の目印"""
+    o = {}
+    for f in files():
+        if f["name"].lower().endswith((".xlsx", ".xlsm")):
+            try: o[f["name"]] = hashlib.sha256(read(f["name"])).digest()
+            except Fail: pass   # 大きすぎるもの、途中で消えたもの
+    return o
+def calc(n, dst):
+    """xl calc を動かし、（終了コード、出力）を返す。中断や時間切れのときに、計算ソフトごと止められるようにする"""
+    p = subprocess.Popen(["xl", "calc", f"{W}/{n}", dst], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    with L: run["p"] = p; late = run["stopped"]
+    try:
+        if late: raise subprocess.TimeoutExpired("xl", 0)
+        out = p.communicate(timeout=200)[0]; return p.returncode, out
+    except subprocess.TimeoutExpired:
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError: pass
+        p.communicate(); raise
+    finally:
+        with L: run["p"] = None
+def finish(before):
+    """この依頼で作られた・変わった Excel に、計算結果を入れる。AI が忘れても、開いたときに数字が空にならないようにする。利用者に知らせることを返す"""
+    notes = []; tmp = W + "/.calc-result"
+    for n, h in books().items():
+        if before.get(n) == h or run["stopped"]: continue
+        with L: J["doing"] = "数式を計算しています"; C["last"] = time.monotonic()
+        try:
+            code, out = calc(n, tmp)
+            if run["stopped"]: break
+            if code == 0:
+                if hashlib.sha256(open(tmp, "rb").read()).digest() != h: os.replace(tmp, f"{W}/{n}")
+            # エラーのときは書き込まない。計算ソフトが知らない関数のエラーを、ファイルに残さないため
+            elif code == 1 and (m := re.search(r"エラー \d+件: ([^。\n]*)", out)): notes.append(f"「{n}」の数式にエラーがあります。Excel で開いて確かめてください: {m[1][:300]}")
+            else: notes.append(f"「{n}」の数式を計算できませんでした。Excel で開いて確かめてください")
+            if "【要確認】" in out: notes.append(f"「{n}」に、間違っているかもしれない数式があります。金額が正しいか確かめてください:" + "".join("\n・" + l.strip() for l in out.split("【要確認】", 1)[1].split("\n")[1:] if l.strip())[:1500])
+        except (OSError, subprocess.SubprocessError) as e:
+            if run["stopped"]: break
+            print("失敗:", repr(e)); notes.append(f"「{n}」の数式を計算できませんでした。Excel で開いて確かめてください")
+        finally:
+            if os.path.exists(tmp): os.unlink(tmp)
+        with L: J["messages"].append({"who": "step", "text": "数式の計算（自動）", "at": int(time.monotonic() - C["start"])})
+    return notes
 def work(text, head):
     a = ["opencode", "run", "--server", "http://%s:%d" % OC, "--auto", "--format", "json"] + (["--session", run["sid"]] if run["sid"] else []) + [head + text]   # 先頭に文字を付け、依頼文がオプションと解釈されないようにする
-    said = False
+    said = False; notes = []; t = threading.Timer(LIMIT, stop)   # 上限には、終わったあとの計算も含める
     try:
-        p = subprocess.Popen(a, cwd=W, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True); run["p"] = p; t = threading.Timer(LIMIT, stop); t.start()
+        before = books()
+        p = subprocess.Popen(a, cwd=W, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True); run["p"] = p; t.start()
         for l in p.stdout:
             try: e = json.loads(l)
             except ValueError: continue
             run["sid"] = e.get("sessionID") or run["sid"]; q = e.get("part") or {}
             with L:
-                if e.get("type") == "tool_use": J["steps"] += 1; J["doing"] = DOING.get(q.get("tool"), "作業しています")
+                if e.get("type") == "tool_use": J["steps"] += 1; J["doing"] = DOING.get(q.get("tool"), "作業しています"); J["messages"].append({"who": "step", "text": did(q), "at": int(time.monotonic() - C["start"])})
                 elif e.get("type") == "text" and q.get("text", "").strip(): J["messages"].append({"who": "agent", "text": q["text"][:20000]}); said = True
-        p.wait(); t.cancel()
+        p.wait(); run["p"] = None; notes = finish(before)
     except Exception as e: print("失敗:", repr(e))
+    finally: t.cancel()
     with L:
         if run["stopped"]: J["messages"].append({"who": "system", "text": "作業を中断しました。途中のファイルが残っていることがあります。"})
         elif not said: J["messages"].append({"who": "system", "text": "答えが返りませんでした。もう一度依頼してください。"})
+        next(m for m in reversed(J["messages"]) if m["who"] == "user").update(took=int(time.monotonic() - C["start"]), steps=J["steps"], notes=notes)   # かかった時間と、計算で分かったことを、依頼と一緒に残す
         J.update(state="idle", doing=""); run["p"] = None
 def stop():
     with L:
@@ -68,8 +152,9 @@ class H(http.server.BaseHTTPRequestHandler):
             if n > MAX: raise Fail(413, "ファイルが大きすぎます（20MB まで）")
             b = s.rfile.read(n); k = (s.command, s.path)
             if k == ("GET", "/state"):
-                with L: j = json.loads(json.dumps(J))
-                r = {"ready": api("GET", "/api/session") == 200, "files": files(), "job": j}
+                with L: j = json.loads(json.dumps(J)); a = dict(A)
+                if j["state"] == "busy": now = time.monotonic(); j.update(elapsed=int(now - C["start"]), quiet=int(now - C["last"]))
+                r = {"ready": api("GET", "/api/session") == 200, "files": files(), "job": j, "ai": a}
             elif s.path.startswith("/files/") and s.command == "GET": return s.out(200, read(name(s.path[7:])), "application/octet-stream")
             elif s.path.startswith("/files/") and s.command == "PUT":
                 f = name(s.path[7:])
@@ -87,7 +172,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 if not isinstance(t, str) or not t.strip() or len(t) > 8000: raise Fail(400, "依頼は 8000 文字までで書いてください")
                 with L:
                     if J["state"] == "busy": raise Fail(409, "前の依頼を作業中です")
-                    J["messages"].append({"who": "user", "text": t}); J.update(state="busy", steps=0, doing="考えています"); h = ("前の依頼は、利用者が中断しました。その続きはしないで、次の依頼だけを行ってください。\n" if run["stopped"] else "") + "依頼:\n"; run["stopped"] = False
+                    J["messages"].append({"who": "user", "text": t}); J.update(state="busy", steps=0, doing="考えています"); C["start"] = C["last"] = time.monotonic(); h = ("前の依頼は、利用者が中断しました。その続きはしないで、次の依頼だけを行ってください。\n" if run["stopped"] else "") + "依頼:\n"; run["stopped"] = False
                 threading.Thread(target=work, args=(t, h), daemon=True).start(); r = {"ok": True}
             elif k == ("POST", "/stop"): stop(); r = {"ok": True}
             elif k == ("POST", "/label"):
@@ -107,4 +192,4 @@ class H(http.server.BaseHTTPRequestHandler):
     do_GET = do_PUT = do_POST = go
 class S(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True
 if os.path.exists(SOCK): os.unlink(SOCK)
-os.umask(0o177); s = S(SOCK, H); os.umask(0o077); s.serve_forever()
+os.umask(0o177); s = S(SOCK, H); os.umask(0o077); [threading.Thread(target=f, daemon=True).start() for f in (watch, events)]; s.serve_forever()

@@ -6,11 +6,17 @@ export const MAX_FILE = 20 * 1024 * 1024;
 
 export type Workspace = { id: string; owner: string; password: string };
 export type FileInfo = { name: string; size: number; status: string };
-export type Message = { who: "user" | "agent" | "system"; text: string };
+/** who が step のものは操作の履歴で、at は依頼からの秒数。took（秒）、steps（操作の回数）、notes（確かめてほしいこと）は、終わった依頼（who が user のもの）にだけ付く */
+export type Message = { who: "user" | "agent" | "system" | "step"; text: string; at?: number; took?: number; steps?: number; notes?: string[] };
+/** 使っている AI。name と model は設定、served は AI サーバーが実際に答えたモデル */
+export type AiInfo = { name: string; model: string; served: string; state: "checking" | "ok" | "other" | "down" };
 export type DeskState = {
   ready: boolean;
   files: FileInfo[];
-  job: { state: "idle" | "busy"; steps: number; doing: string; messages: Message[] };
+  /** elapsed は依頼を始めてから、quiet は AI が最後に反応してからの秒数。作業中だけ返る */
+  job: { state: "idle" | "busy"; steps: number; doing: string; messages: Message[]; elapsed?: number; quiet?: number };
+  /** 古いイメージの作業環境は返さない */
+  ai?: AiInfo;
 };
 
 /** ソケットファイルの先のプログラムに頼む。作業環境から返るものは信用せず、大きさを制限する */
