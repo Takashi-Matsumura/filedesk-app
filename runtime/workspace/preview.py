@@ -1,8 +1,9 @@
 """受け取る前に中身を確かめるための、簡単な表示を作る。中身は標準入力、種類（拡張子）は引数で受け取り、文字と色だけの JSON を返す。
   表: {"kind": "table", "sheets": [{"name", "rows": [[セル]], "more"}], "pictures": グラフや図があるか}   セルは {"t": 文字, "n": 数値, "b": 太字, "c": 背景色, "f": 数式}（あるものだけ）
+  2つ目の引数が diff なら、3つ目のフォルダにある元のファイルと比べ、変わったセルに "m": true と "o": 元の内容、シートに "new" "changed" "removed"（減った行）、全体に "base": 比べた元の名前 と "gone": なくなったシート を付ける
   文章: {"kind": "text", "text", "more"}
 2つ目の引数に pictures を付けると、Excel はグラフ、図形、画像を、Word・PowerPoint・PDF は各ページを描き、{"pictures": [{"sheet", "png": base64}], "more"} を返す"""
-import base64, csv, datetime, decimal, html, io, itertools, json, os, re, subprocess, sys, tempfile, time, urllib.parse, zipfile
+import base64, copy, csv, datetime, decimal, difflib, html, io, itertools, json, os, re, subprocess, sys, tempfile, time, urllib.parse, zipfile
 ROWS, COLS, SHEETS, CHARS, TEXT, PICTURES = 200, 40, 30, 300, 60_000, 20
 BYTES = 8 << 20   # 絵の大きさの合計の上限
 def general(v): return str(int(v)) if isinstance(v, int) or (v == v and abs(v) < 1e15 and v == int(v)) else f"{v:.10g}"
@@ -50,32 +51,32 @@ def text(v, nf="General"):
     try: return number(v, nf) if isinstance(v, (int, float)) else str(v)
     except (ValueError, ArithmeticError): return str(v)
 def cell(t, **k): return {"t": t[:CHARS] + ("…" if len(t) > CHARS else ""), **{a: b for a, b in k.items() if b}}
-def sheet(name, rows):
+def sheet(name, rows, top=ROWS):
     """空の行と列を後ろから削る。rows は、上限より1行、1列だけ多く読んだもの"""
     full = lambda c: c["t"] or c.get("c") or c.get("f"); w = max((i for r in rows for i, c in enumerate(r, 1) if full(c)), default=0); h = max((i for i, r in enumerate(rows, 1) if any(map(full, r))), default=0)
-    return {"name": str(name)[:100], "rows": [r[:min(w, COLS)] for r in rows[:min(h, ROWS)]], "more": h > ROWS or w > COLS}
+    return {"name": str(name)[:100], "rows": [r[:min(w, COLS)] for r in rows[:min(h, top)]], "more": h > top or w > COLS}
 def color(c):
     from openpyxl.styles.colors import COLOR_INDEX
     if c is None: return None
     x = c.rgb if c.type == "rgb" else COLOR_INDEX[c.indexed] if c.type == "indexed" and c.indexed < len(COLOR_INDEX) else None
     return "#" + x[-6:].lower() if isinstance(x, str) and re.fullmatch(r"[0-9A-Fa-f]{6,8}", x) else None
-def excel(b):
+def excel(b, top=ROWS):
     from openpyxl import load_workbook
     v, f = (load_workbook(io.BytesIO(b), read_only=True, data_only=d) for d in (True, False)); out = []
     names = [w.title for w in v.worksheets if w.sheet_state == "visible"]
     for n in names[:SHEETS]:
         rows = []; x, y = v[n], f[n]; x.reset_dimensions(); y.reset_dimensions()
-        for p, q in itertools.islice(zip(x.iter_rows(max_col=COLS + 1), y.iter_rows(max_col=COLS + 1)), ROWS + 1):
+        for p, q in itertools.islice(zip(x.iter_rows(max_col=COLS + 1), y.iter_rows(max_col=COLS + 1)), top + 1):
             r = []
             for a, c in zip(p, q):
                 if a.value is None and c.value is None and not getattr(a, "has_style", False): r.append({"t": ""}); continue
                 k = getattr(c.value, "text", c.value) if c.data_type == "f" else None; s = getattr(a, "fill", None)
                 r.append(cell("（未計算）" if k and a.value is None else text(a.value, a.number_format or "General"), n=isinstance(a.value, (int, float)) and not isinstance(a.value, bool), b=bool(getattr(a, "font", None) and a.font.b), c=color(s.fgColor) if s is not None and s.fill_type == "solid" else None, f=str(k)[:CHARS] if k else None))
             rows.append(r)
-        out.append(sheet(n, rows))
+        out.append(sheet(n, rows, top))
     with zipfile.ZipFile(io.BytesIO(b)) as z: g = any(re.fullmatch(r"xl/drawings/drawing\d+\.xml", n) for n in z.namelist())
     return {"kind": "table", "sheets": out, "pictures": g, "moreSheets": len(names) > SHEETS}
-def old(b):
+def old(b, top=ROWS):
     import xlrd
     w = xlrd.open_workbook(file_contents=b, formatting_info=True); out = []
     def one(c):
@@ -87,7 +88,7 @@ def old(b):
         if c.ctype == xlrd.XL_CELL_BOOLEAN: return cell(text(bool(c.value)))
         return cell(text(c.value, nf), n=c.ctype == xlrd.XL_CELL_NUMBER, b=bool(w.font_list[x.font_index].bold))
     S = [s for s in w.sheets() if s.visibility == 0]
-    for s in S[:SHEETS]: out.append(sheet(s.name, [[one(c) for c in s.row(i)[:COLS + 1]] for i in range(min(s.nrows, ROWS + 1))]))
+    for s in S[:SHEETS]: out.append(sheet(s.name, [[one(c) for c in s.row(i)[:COLS + 1]] for i in range(min(s.nrows, top + 1))], top))
     return {"kind": "table", "sheets": out, "pictures": True, "moreSheets": len(S) > SHEETS}   # 図の有無は簡単に分からないので、描いてみる
 def decode(b):
     if b[:2] in (b"\xff\xfe", b"\xfe\xff"): return b.decode("utf-16", "replace")
@@ -144,13 +145,47 @@ def pictures(x, b):
             if len(out) >= PICTURES or (size := size + os.path.getsize(p)) > BYTES: more = True; break
             out.append({"sheet": at or "", "png": base64.b64encode(open(p, "rb").read()).decode()})
     return {"pictures": out, "more": more}
-def make(x, b):
-    if x in ("xlsx", "xlsm"): return excel(b)
-    if x == "xls": return old(b)
-    if x in ("csv", "tsv"): return {"kind": "table", "sheets": [sheet("", [[cell(v, n=bool(re.fullmatch(r"-?[\d,]+(\.\d+)?", v))) for v in r[:COLS + 1]] for r in itertools.islice(csv.reader(io.StringIO(decode(b)), delimiter="\t" if x == "tsv" else ","), ROWS + 1)])], "pictures": False, "moreSheets": False}
+def pairs(a, b):
+    """並び a と b の対応。(a の番号か None, b の番号か None) を返す"""
+    for t, i, j, k, l in difflib.SequenceMatcher(None, a, b, False).get_opcodes():
+        n = min(j - i, l - k); yield from ((i + d, k + d) for d in range(n)); yield from ((d, None) for d in range(i + n, j)); yield from ((None, d) for d in range(k + n, l))
+def shape(f): return re.sub(r"\$?[A-Z]{1,3}\$?\d+", "#", f)
+def same(c): return shape(c["f"]) if c.get("f") else c["t"]   # 行や列の対応を取るための目印。数式は、計算し直すと値が変わるので、式で見る
+def mark(s, o):
+    """シート s を元のシート o と比べて印を付ける。行や列が足されても、ずれた残り全部を「変わった」としない。変わっていない割合を返す"""
+    A, B = o["rows"], s["rows"]; wa, wb = (max(map(len, r), default=0) for r in (A, B)); E = {"t": ""}; at = lambda R, i, j: R[i][j] if j < len(R[i]) else E; full = lambda c: bool(c["t"] or c.get("c")); C = {j: j if j < wa else None for j in range(wb)}; moved = False
+    if wa != wb and A and B:
+        n = min(len(A), len(B)); p = list(pairs(*[[tuple(same(at(R, i, j)) for i in range(n)) for j in range(w)] for R, w in ((A, wa), (B, wb))])); hit = sum(i is not None and j is not None and sum(same(at(A, k, i)) == same(at(B, k, j)) for k in range(n)) * 2 > n for i, j in p)
+        if hit * 2 >= wa: C = {j: i for i, j in p if j is not None}; moved = any(i != j for j, i in C.items() if i is not None)
+    J = [j for j in range(wb) if C[j] is not None]; key = lambda R, i, new: tuple(same(at(R, i, j if new else C[j])) for j in J); keep = total = changed = removed = 0
+    total = sum(full(c) for r in A[:len(B) + 1] for c in r)
+    for i, k in pairs([key(A, i, False) for i in range(len(A))], [key(B, k, True) for k in range(len(B))]):
+        if k is None: removed += any(map(full, A[i])) and not (s["more"] and i >= len(B)); continue
+        for j in range(len(B[k])):
+            c = B[k][j]; q = at(A, i, C[j]) if i is not None and C[j] is not None else E; f, g = c.get("f"), q.get("f")
+            if f and g and (i != k or moved) and shape(f) == shape(g): f = g   # 位置がずれた数式は、番地の違いを見ない
+            t = c["t"] == q["t"] or (f == g and f and "（未計算）" in (c["t"], q["t"]))
+            if t and f == g and c.get("c") == q.get("c") and c.get("b") == q.get("b"): keep += full(c); continue
+            if not full(c) and not full(q): continue
+            c["m"] = True; changed += 1; c["o"] = (q["t"] or "（空）") if not t else f"数式 {q['f']}" if q.get("f") and f != g else "数式ではない値" if f != g else "色や太字だけの変更"
+    s.update(changed=changed, removed=removed); return keep / total if total else 0
+def diff(x, b, d):
+    r = make(x, b); best = None
+    for i, z in enumerate(json.load(open(d + "/list.json"))):
+        try: o = make(z["name"].rsplit(".", 1)[-1].lower(), open(f"{d}/{i}", "rb").read(), ROWS * 2)
+        except Exception: continue
+        N = {s["name"]: s for s in o["sheets"]}; n = copy.deepcopy(r); names = {s["name"] for s in n["sheets"]}
+        if not z["sure"] and not set(N) <= names: continue
+        share = [mark(s, N[s["name"]]) if s["name"] in N else s.update(new=True) for s in n["sheets"]]; share = [v for v in share if v is not None]; score = sum(share) / len(share) if share else 0
+        if (z["sure"] or score >= .5) and (best is None or score > best[0]): n.update(base=z["name"], gone=[k for k in N if k not in names] if not o["moreSheets"] and not n["moreSheets"] else []); best = score, n   # 名前の違うファイルは、半分以上が同じときだけ元とみなす
+    return best[1] if best else r
+def make(x, b, top=ROWS):
+    if x in ("xlsx", "xlsm"): return excel(b, top)
+    if x == "xls": return old(b, top)
+    if x in ("csv", "tsv"): return {"kind": "table", "sheets": [sheet("", [[cell(v, n=bool(re.fullmatch(r"-?[\d,]+(\.\d+)?", v))) for v in r[:COLS + 1]] for r in itertools.islice(csv.reader(io.StringIO(decode(b)), delimiter="\t" if x == "tsv" else ","), top + 1)], top)], "pictures": False, "moreSheets": False}
     if x in ("txt", "md"): return words(decode(b))
     if x == "pdf": return words(subprocess.run(["pdftotext", "-layout", "-l", "30", "-", "-"], input=b, capture_output=True, check=True, timeout=50).stdout.decode(errors="replace"))
     return words({"docx": docx, "pptx": pptx, "doc": doc}[x](b))
 if __name__ == "__main__":
     import warnings; warnings.filterwarnings("ignore")
-    json.dump((pictures if sys.argv[2:] == ["pictures"] else make)(sys.argv[1], sys.stdin.buffer.read()), sys.stdout, ensure_ascii=False)
+    x, b, how = sys.argv[1], sys.stdin.buffer.read(), sys.argv[2:]; json.dump(pictures(x, b) if how == ["pictures"] else diff(x, b, how[1]) if how[:1] == ["diff"] else make(x, b), sys.stdout, ensure_ascii=False)

@@ -55,5 +55,30 @@ CT = "application/vnd.openxmlformats-officedocument.presentationml."; b = io.Byt
 z.writestr("[Content_Types].xml", f'<Types xmlns="{R}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/ppt/presentation.xml" ContentType="{CT}presentation.main+xml"/>' + "".join(f'<Override PartName="/ppt/slides/slide{i}.xml" ContentType="{CT}slide+xml"/>' for i in (1, 2)) + "</Types>")
 z.writestr("_rels/.rels", rel(("officeDocument", "ppt/presentation.xml"))); z.writestr("ppt/_rels/presentation.xml.rels", rel(("slide", "slides/slide1.xml"), ("slide", "slides/slide2.xml"))); z.writestr("ppt/presentation.xml", f'<p:presentation {N}><p:sldIdLst><p:sldId id="256" r:id="r1"/><p:sldId id="257" r:id="r2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>'); [z.writestr(f"ppt/slides/slide{i}.xml", slide(t)) for i, t in ((1, "発表の題名"), (2, "まとめ"))]; z.close()
 x = pages("pptx", b.getvalue()); ok("PowerPoint のページ", x and len(x["pictures"]) == 2 and all(k > 500 for _, k in map(ink, x["pictures"])), x and [ink(p) for p in x["pictures"]]); ok("壊れた文書は失敗にする", pages("pdf", b"%PDF-broken") is None and pages("txt", b"a") is None)
+import tempfile
+def diff(new, olds, x="xlsx", sure=False):
+    with tempfile.TemporaryDirectory() as d:
+        [open(f"{d}/{i}", "wb").write(b) for i, (_, b) in enumerate(olds)]; json.dump([{"name": n, "sure": sure} for n, _ in olds], open(d + "/list.json", "w")); r = subprocess.run(["python3", "-I", "/opt/qwen/preview.py", x, "diff", d], input=new, capture_output=True, timeout=60); return json.loads(r.stdout) if r.returncode == 0 else r.stderr.decode()
+def tb(rows, more=(), fill=None, title="表"):
+    w = Workbook(); w.active.title = title; [w.active.append(r) for r in rows]; [w.create_sheet(n).append(["x"]) for n in more]
+    if fill: w.active[fill].fill = PatternFill("solid", fgColor="FFFF00")
+    b = io.BytesIO(); w.save(b); return b.getvalue()
+def hit(r, i=0): return [(y, x, c["o"]) for y, q in enumerate(r["sheets"][i]["rows"]) for x, c in enumerate(q) if c.get("m")]
+R0 = [["品名", "数", "計"]] + [[f"品{i}", i, f"=B{i + 1}*2"] for i in range(1, 9)]; O = [("元.xlsx", tb(R0))]; ch = lambda f: (lambda r: (f(r), r)[1])([list(q) for q in R0])
+r = diff(tb(R0), O, sure=True); ok("比較: 同じなら印なし", r["base"] == "元.xlsx" and hit(r) == [] and r["sheets"][0]["removed"] == 0, r)
+r = diff(tb(ch(lambda r: r[3].__setitem__(1, 99))), O, sure=True); ok("比較: 変わった値と元の値", hit(r) == [(3, 1, "3")], hit(r))
+r = diff(tb(ch(lambda r: r.insert(3, ["追加", 5, "=B4*2"]))), O, sure=True); ok("比較: 行を足しても、足した行だけ", {y for y, _, _ in hit(r)} == {3} and len(hit(r)) == 3, hit(r))
+r = diff(tb(ch(lambda r: (r.insert(3, ["追加", 5, "=B4*2"]), r[6].__setitem__(2, "=B7*3")))), O, sure=True); ok("比較: 行がずれても、違う数式は分かる", (6, 2) in [h[:2] for h in hit(r)], hit(r))
+r = diff(tb(ch(lambda r: r.pop(4))), O, sure=True); ok("比較: 減った行を数える", r["sheets"][0]["removed"] == 1 and hit(r) == [], (r["sheets"][0]["removed"], hit(r)))
+def done(b): open("/tmp/k.xlsx", "wb").write(b); subprocess.run(["xl", "calc", "/tmp/k.xlsx"], capture_output=True, check=True); return open("/tmp/k.xlsx", "rb").read()
+K = [("元.xlsx", done(O[0][1]))]; V = ch(lambda r: (r[2].__setitem__(1, 99), r.pop(5))); [q.__setitem__(2, f"=B{i + 1}*2") for i, q in enumerate(V) if i]
+r = diff(tb(V), K); ok("比較: 計算前でも、行を減らした結果の元を見つける", r.get("base") == "元.xlsx" and hit(r) == [(2, 1, "2")] and r["sheets"][0]["removed"] == 1, (r.get("base"), hit(r)))
+r = diff(done(tb(V)), K); ok("比較: 計算し直して変わった値も示す", hit(r) == [(2, 1, "2"), (2, 2, "4")], hit(r))
+r = diff(tb(ch(lambda r: [q.insert(1, "新" if i == 0 else "ア") for i, q in enumerate(r)])), O, sure=True); ok("比較: 列を足しても、足した列だけ", {x for _, x, _ in hit(r)} == {1}, hit(r))
+r = diff(tb(R0, fill="B3"), O, sure=True); ok("比較: 色だけの変更", hit(r) == [(2, 1, "色や太字だけの変更")], hit(r))
+r = diff(tb(ch(lambda r: r[2].__setitem__(2, 4))), O, sure=True); ok("比較: 数式が値に変わった", [h[:2] for h in hit(r)] == [(2, 2)], hit(r))
+r = diff(tb(R0, ["集計"]), O, sure=True); ok("比較: 足されたシート", r["sheets"][1].get("new") and not r["sheets"][0].get("new") and hit(r) == [], r); r = diff(tb(R0), [("元.xlsx", tb(R0, ["メモ"]))], sure=True); ok("比較: なくなったシート", r["gone"] == ["メモ"], r.get("gone"))
+r = diff(tb(ch(lambda r: r[3].__setitem__(1, 99))), [("別.xlsx", tb([["a", "b"], [1, 2]])), *O]); ok("比較: 別の名前で保存した結果の、元を見つける", r.get("base") == "元.xlsx" and len(hit(r)) == 1, r.get("base")); r = diff(tb([["a"], ["b"]]), O); ok("比較: 関係のない表とは比べない", "base" not in r, r.get("base"))
+r = diff("a,b\n1,3\n".encode(), [("元.csv", "a,b\n1,2\n".encode())], "csv", True); ok("比較: CSV", hit(r) == [(1, 1, "2")], r); r = diff(tb(R0), [("壊れた.xlsx", b"PK")], sure=True); ok("比較: 元が壊れていても中身は見える", isinstance(r, dict) and "base" not in r and len(r["sheets"][0]["rows"]) == 9, r)
 ok("長い文章は途中まで", (lambda x: len(x["text"]) == 60000 and x["more"])(run("txt", b"a" * 70000))); ok("壊れたファイルと知らない種類は失敗にする", run("xlsx", b"PK\x03\x04broken") is None and run("exe", b"MZ") is None); ok("空のファイル", run("csv", b"")["sheets"][0]["rows"] == [])
 print("すべて OK" if not bad else f"NG {bad}件"); raise SystemExit(bool(bad))

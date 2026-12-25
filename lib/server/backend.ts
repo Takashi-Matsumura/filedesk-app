@@ -5,7 +5,8 @@ import { Fail } from "./fail";
 const BASE = process.env.FILEDESK_RUN_DIR ?? "/run/qwen";
 
 export type Workspace = { id: string; owner: string; password: string };
-export type FileInfo = { name: string; size: number; status: string };
+/** age は、最後に変わってからの秒数 */
+export type FileInfo = { name: string; size: number; status: string; age: number };
 /** who が step のものは操作の履歴で、at は依頼からの秒数。took（秒）、steps（操作の回数）、notes（確かめてほしいこと）、files（作られた・変わったファイルの名前）は、終わった依頼（who が user のもの）にだけ付く */
 export type Message = { who: "user" | "agent" | "system" | "step"; text: string; at?: number; took?: number; steps?: number; notes?: string[]; files?: string[] };
 /** 使っている AI。name と model は設定、served は AI サーバーが実際に答えたモデル */
@@ -61,7 +62,7 @@ export async function manager<T>(method: "GET" | "POST" | "DELETE", path: string
 }
 
 /** 1人分の作業環境の窓口 */
-export const desk = (w: { id: string; key: string }, method: "GET" | "PUT" | "POST", path: string, body?: Buffer | string) =>
+export const desk = (w: { id: string; key: string }, method: "GET" | "PUT" | "POST" | "DELETE", path: string, body?: Buffer | string) =>
   call(`${BASE}/ws/${w.id}/api.sock`, method, path, body, w.key);
 
 export const deskState = async (w: { id: string; key: string }) => JSON.parse((await desk(w, "GET", "/state")).toString()) as DeskState;
