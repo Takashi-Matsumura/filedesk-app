@@ -39,13 +39,12 @@ export function useNotice(busy: boolean | undefined, failed: boolean) {
     return () => document.removeEventListener("visibilitychange", back);
   }, []);
 
+  /** 切り替える。ブラウザが通知を止めているときは false を返す */
   async function toggle() {
-    if (!on && (await Notification.requestPermission()) !== "granted")
-      throw new Error(
-        "ブラウザがこのページの通知を止めています。シークレットウィンドウでは通知を使えないので、通常のウィンドウで開いてください。通常のウィンドウで出たときは、アドレスの左の印から通知を許可してください",
-      );
+    if (!on && (await Notification.requestPermission()) !== "granted") return false;
     localStorage.setItem(KEY, on ? "0" : "1");
     setOn(!on);
+    return true;
   }
   return { can: usable(), on, toggle };
 }
