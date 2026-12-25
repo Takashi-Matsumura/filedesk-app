@@ -5,7 +5,7 @@ import { flushSync } from "react-dom";
 import { ACCEPT, extension, MAX_FILE, previewable } from "@/lib/kinds";
 import { Answer } from "./answer";
 import { api, ApiError, message, post, type Ai, type FileRow, type Message, type State } from "./api-client";
-import { BLANK, EXAMPLES } from "./examples";
+import { BLANK, EXAMPLES, FILE_BLANK } from "./examples";
 import { useNotice } from "./notice";
 import { PreviewDialog } from "./preview-dialog";
 import { IconButton, main, sub, Tip } from "./ui";
@@ -39,7 +39,8 @@ export function FileDesk() {
     if (asked) show();
   }, [asked]);
   /** 例から入れたままの文章。書き換えていなければ、別の例と入れ替える */
-  const filled = useRef("");
+  /** 例や前の依頼を入れた直後の文章と、その前に利用者が書いていた分 */
+  const filled = useRef({ text: "", before: "" });
 
   const refresh = useCallback(async () => {
     try {
@@ -220,13 +221,31 @@ export function FileDesk() {
   function fill(add: string) {
     const el = area.current;
     if (!el) return;
-    const before = !text.trim() || filled.current === text ? "" : `${text.trimEnd()}\n`;
-    filled.current = before + add;
+    const before = !text.trim() ? "" : filled.current.text === text ? filled.current.before : `${text.trimEnd()}\n`;
+    filled.current = { text: before + add, before };
     flushSync(() => setText(before + add));
-    const m = BLANK.exec(add);
+    selectBlank(before.length);
+  }
+
+  /** from から後ろの、次に書き換えるところを選ぶ。なければ文章の終わりに移る */
+  function selectBlank(from: number) {
+    const el = area.current;
+    if (!el) return;
+    const m = BLANK.exec(el.value.slice(from));
+    const at = m ? from + m.index : el.value.length;
     el.focus();
-    const at = before.length + (m ? m.index : add.length);
     el.setSelectionRange(at, at + (m ? m[0].length : 0));
+  }
+
+  /** 〔ファイル名〕を、選んだファイルの名前に置き換える */
+  function pickFile(name: string) {
+    const m = FILE_BLANK.exec(text);
+    if (!m) return;
+    const next = `${text.slice(0, m.index)}「${name}」${text.slice(m.index + m[0].length)}`;
+    // 選んだだけなら、例を押し直したときに入れ替えられるようにしておく
+    if (filled.current.text === text) filled.current.text = next;
+    flushSync(() => setText(next));
+    selectBlank(FILE_BLANK.test(next) ? m.index : filled.current.text === next ? filled.current.before.length : 0);
   }
 
   /** 作業環境を消して、新しく作る。会話もファイルも残らないので、先に確かめる */
@@ -257,6 +276,9 @@ export function FileDesk() {
   const lost = waiting.length ? `まだ受け取っていない結果があります: ${waiting.map((f) => f.name).join("、")}` : "";
   const some = !!state?.files.length;
   const shown = open || !some || !!sending;
+  /** 依頼文に残っている〔ファイル名〕と、そこに入れられるファイル。「AとB」の B には、A と同じものを出さない */
+  const slot = FILE_BLANK.exec(text);
+  const picks = slot ? (state?.files.filter((f) => !text.slice(0, slot.index).endsWith(`「${f.name}」と`)) ?? []) : [];
   /** 畳んでいても分かるように、見出しに出す個数。AI が作ったものは分けて数える */
   const made = state?.files.filter((f) => f.status === "新規").length ?? 0;
   const given = (state?.files.length ?? 0) - made;
@@ -513,6 +535,22 @@ export function FileDesk() {
               placeholder="例: 状態が「未」の行だけを抜き出して、新しいファイルを作ってください"
               className="mb-2 w-full rounded-md border border-neutral-400 p-2"
             />
+            {slot && picks.length > 0 && (
+              <div id="picks" role="group" aria-label={`${slot[0]}に入れるファイル`} className="mb-3 flex max-h-40 flex-wrap items-center gap-2 overflow-y-auto text-sm">
+                <span className="text-amber-800">{slot[0]}に入れるファイルを選ぶ:</span>
+                {picks.map((f) => (
+                  <button
+                    key={f.name}
+                    type="button"
+                    title={f.name}
+                    onClick={() => pickFile(f.name)}
+                    className="max-w-full truncate rounded-md border border-brand px-3 py-1 text-brand hover:bg-brand-soft"
+                  >
+                    {f.name}
+                  </button>
+                ))}
+              </div>
+            )}
             <button id="ask" className={main} disabled={locked || !text.trim()} onClick={() => act(ask)} title="⌘ または Ctrl を押しながら Enter でも依頼できます">
               依頼する
             </button>
@@ -534,7 +572,7 @@ export function FileDesk() {
               />
             )}
             <span id="blank" role="status" className="ml-3 text-sm text-amber-800">
-              {BLANK.test(text) && "〔 〕の中を、ファイルに合わせて書き換えてください"}
+              {BLANK.test(picks.length ? text.replace(new RegExp(FILE_BLANK, "g"), "") : text) && `${picks.length ? "ほかの" : ""}〔 〕の中を、ファイルに合わせて書き換えてください`}
             </span>
             <div className="mt-4 mb-1 flex min-h-7 flex-wrap items-center gap-x-2">
               {(busy || !state.ready) && <span aria-hidden className="size-5 shrink-0 animate-spin rounded-full border-3 border-brand/25 border-t-brand motion-reduce:animate-pulse" />}
