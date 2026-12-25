@@ -7,15 +7,15 @@ const BASE = process.env.FILEDESK_RUN_DIR ?? "/run/qwen";
 export type Workspace = { id: string; owner: string; password: string };
 /** age は、最後に変わってからの秒数。rev は、中身が変わると変わる数（古いイメージの作業環境は返さない） */
 export type FileInfo = { name: string; size: number; status: string; age: number; rev?: number };
-/** who が step のものは操作の履歴で、at は依頼からの秒数、file は操作していたファイル（分かるときだけ）。took（秒）、steps（操作の回数）、notes（確かめてほしいこと）、files（作られた・変わったファイルの名前）は、終わった依頼（who が user のもの）にだけ付く */
-export type Message = { who: "user" | "agent" | "system" | "step"; text: string; at?: number; file?: string; took?: number; steps?: number; notes?: string[]; files?: string[] };
+/** who が step のものは操作の履歴で、at は依頼からの秒数、file は操作していたファイル（分かるときだけ）。took（秒）、think（took のうち、AI が考えたり書いたりした秒数）、steps（操作の回数）、notes（確かめてほしいこと）、files（作られた・変わったファイルの名前）は、終わった依頼（who が user のもの）にだけ付く */
+export type Message = { who: "user" | "agent" | "system" | "step"; text: string; at?: number; file?: string; took?: number; think?: number; steps?: number; notes?: string[]; files?: string[] };
 /** 使っている AI。name と model は設定、served は AI サーバーが実際に答えたモデル */
 export type AiInfo = { name: string; model: string; served: string; state: "checking" | "ok" | "other" | "down" };
 export type DeskState = {
   ready: boolean;
   files: FileInfo[];
-  /** elapsed は依頼を始めてから、quiet は AI が最後に反応してからの秒数。作業中だけ返る */
-  job: { state: "idle" | "busy"; steps: number; doing: string; messages: Message[]; elapsed?: number; quiet?: number };
+  /** elapsed は依頼を始めてから、think はそのうち AI が考えたり書いたりした、quiet は AI が最後に反応してからの秒数。作業中だけ返る */
+  job: { state: "idle" | "busy"; steps: number; doing: string; messages: Message[]; elapsed?: number; think?: number; quiet?: number };
   /** 古いイメージの作業環境は返さない */
   ai?: AiInfo;
 };
