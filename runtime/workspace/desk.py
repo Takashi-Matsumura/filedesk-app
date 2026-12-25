@@ -1,5 +1,5 @@
 """作業環境の窓口。Web アプリから使えるのはここにある操作だけで、OpenCode の API（端末や設定の操作を含む）は渡さない。
-  GET /state   PUT|GET /files/名前   GET /preview/名前   POST /ask {"text"}   POST /stop   POST /label {"name","source"}"""
+  GET /state   PUT|GET /files/名前   GET /preview/名前   GET /pictures/名前   POST /ask {"text"}   POST /stop   POST /label {"name","source"}"""
 import base64, hashlib, hmac, http.client, http.server, json, os, re, signal, socketserver, stat, subprocess, threading, time, urllib.parse
 W = "/work"; SOCK = "/run/api/api.sock"; KEY = os.environ["OPENCODE_PASSWORD"]; OC = ("127.0.0.1", 4096); MAX = 20 << 20; LIMIT = 2400   # LIMIT は、1回の依頼を打ち切るまでの秒数
 AUTH = {"Authorization": "Basic " + base64.b64encode(("opencode:" + KEY).encode()).decode()}
@@ -76,11 +76,11 @@ def marks():
         except Fail: pass   # 大きすぎるもの、途中で消えたもの
     return o
 PV = threading.Semaphore(2)
-def preview(n):
+def preview(n, *more):
     """中身の簡単な表示。別のプログラムにして、壊れたファイルや大きなファイルで窓口が止まらないようにする"""
     b = read(n)
     if not PV.acquire(timeout=20): raise Fail(503, "ほかのプレビューを作っています。少し待ってから、もう一度押してください")
-    try: r = subprocess.run(["python3", "-I", "/opt/qwen/preview.py", n.rsplit(".", 1)[-1].lower()], input=b, capture_output=True, timeout=60, cwd="/tmp")
+    try: r = subprocess.run(["python3", "-I", "/opt/qwen/preview.py", n.rsplit(".", 1)[-1].lower(), *more], input=b, capture_output=True, timeout=60, cwd="/tmp")
     except subprocess.TimeoutExpired: raise Fail(413, "プレビューに時間がかかりすぎるため、やめました。受け取って確かめてください")
     finally: PV.release()
     if r.returncode or len(r.stdout) > MAX: raise Fail(409, "プレビューを作れませんでした。受け取って確かめてください")
@@ -168,6 +168,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 r = {"ready": api("GET", "/api/session") == 200, "files": files(), "job": j, "ai": a}
             elif s.path.startswith("/files/") and s.command == "GET": return s.out(200, read(name(s.path[7:])), "application/octet-stream")
             elif s.path.startswith("/preview/") and s.command == "GET": return s.out(200, preview(name(s.path[9:])))
+            elif s.path.startswith("/pictures/") and s.command == "GET": return s.out(200, preview(name(s.path[10:]), "pictures"))
             elif s.path.startswith("/files/") and s.command == "PUT":
                 f = name(s.path[7:])
                 with L:

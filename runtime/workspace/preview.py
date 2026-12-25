@@ -1,8 +1,9 @@
 """受け取る前に中身を確かめるための、簡単な表示を作る。中身は標準入力、種類（拡張子）は引数で受け取り、文字と色だけの JSON を返す。
-  表: {"kind": "table", "sheets": [{"name", "rows": [[セル]], "more"}], "charts": 数}   セルは {"t": 文字, "n": 数値, "b": 太字, "c": 背景色, "f": 数式}（あるものだけ）
-  文章: {"kind": "text", "text", "more"}"""
-import csv, datetime, decimal, io, itertools, json, re, subprocess, sys, tempfile, zipfile
-ROWS, COLS, SHEETS, CHARS, TEXT = 200, 40, 30, 300, 60_000
+  表: {"kind": "table", "sheets": [{"name", "rows": [[セル]], "more"}], "pictures": グラフや図があるか}   セルは {"t": 文字, "n": 数値, "b": 太字, "c": 背景色, "f": 数式}（あるものだけ）
+  文章: {"kind": "text", "text", "more"}
+2つ目の引数に pictures を付けると、Excel のグラフ、図形、画像を LibreOffice で描き、{"pictures": [{"sheet", "png": base64}]} を返す"""
+import base64, csv, datetime, decimal, html, io, itertools, json, os, re, subprocess, sys, tempfile, urllib.parse, zipfile
+ROWS, COLS, SHEETS, CHARS, TEXT, PICTURES = 200, 40, 30, 300, 60_000, 20
 def general(v): return str(int(v)) if isinstance(v, int) or (v == v and abs(v) < 1e15 and v == int(v)) else f"{v:.10g}"
 def clean(s): return re.sub(r'"([^"]*)"|\\(.)|_.|\*.|\[[^\]]*\]', lambda m: m[1] or m[2] or "", s)
 def number(v, nf):
@@ -16,7 +17,9 @@ def number(v, nf):
     d = d.quantize(decimal.Decimal(1).scaleb(-len(dec)), decimal.ROUND_HALF_UP); t = f"{abs(d):{',' if ',' in core.rstrip(',') else ''}f}"
     if dec: i, x = t.split("."); k = dec.rfind("0") + 1; x = x[:k] + x[k:].rstrip("0"); t = i + ("." + x if x else "")
     return ("-" if d < 0 else "") + a + t + b
+LOCAL = {"mm-dd-yy": "yyyy/m/d", "m/d/yy": "yyyy/m/d", "m/d/yy h:mm": "yyyy/m/d h:mm"}   # Excel の標準の日付。ファイルには米国式で書かれるが、日本語の Excel ではこう出る
 def date(v, nf):
+    nf = LOCAL.get(nf, nf)
     if isinstance(v, datetime.timedelta): s = int(v.total_seconds()); return f"{s // 3600}:{s // 60 % 60:02}:{s % 60:02}"
     if isinstance(v, datetime.time): return v.strftime("%H:%M:%S" if "s" in nf.lower() else "%H:%M")
     s = re.sub(r"\[[^\]]*\]", "", nf.split(";")[0]); T = re.findall(r'"[^"]*"|\\.|y+|m+|d+|h+|s+|a{3,}|AM/PM|.', s, re.I); o = ""; hour = False; week = "月火水木金土日"[v.weekday()]
@@ -69,8 +72,8 @@ def excel(b):
                 r.append(cell("（未計算）" if k and a.value is None else text(a.value, a.number_format or "General"), n=isinstance(a.value, (int, float)) and not isinstance(a.value, bool), b=bool(getattr(a, "font", None) and a.font.b), c=color(s.fgColor) if s is not None and s.fill_type == "solid" else None, f=str(k)[:CHARS] if k else None))
             rows.append(r)
         out.append(sheet(n, rows))
-    with zipfile.ZipFile(io.BytesIO(b)) as z: g = sum(bool(re.fullmatch(r"xl/charts/chart(Ex)?\d+\.xml", n)) for n in z.namelist())
-    return {"kind": "table", "sheets": out, "charts": g, "moreSheets": len(names) > SHEETS}
+    with zipfile.ZipFile(io.BytesIO(b)) as z: g = any(re.fullmatch(r"xl/drawings/drawing\d+\.xml", n) for n in z.namelist())
+    return {"kind": "table", "sheets": out, "pictures": g, "moreSheets": len(names) > SHEETS}
 def old(b):
     import xlrd
     w = xlrd.open_workbook(file_contents=b, formatting_info=True); out = []
@@ -84,7 +87,7 @@ def old(b):
         return cell(text(c.value, nf), n=c.ctype == xlrd.XL_CELL_NUMBER, b=bool(w.font_list[x.font_index].bold))
     S = [s for s in w.sheets() if s.visibility == 0]
     for s in S[:SHEETS]: out.append(sheet(s.name, [[one(c) for c in s.row(i)[:COLS + 1]] for i in range(min(s.nrows, ROWS + 1))]))
-    return {"kind": "table", "sheets": out, "charts": 0, "moreSheets": len(S) > SHEETS}
+    return {"kind": "table", "sheets": out, "pictures": True, "moreSheets": len(S) > SHEETS}   # 図の有無は簡単に分からないので、描いてみる
 def decode(b):
     if b[:2] in (b"\xff\xfe", b"\xfe\xff"): return b.decode("utf-16", "replace")
     try: return b.decode("utf-8-sig")
@@ -109,13 +112,26 @@ def pptx(b):
 def doc(b):
     with tempfile.TemporaryDirectory() as t:
         open(t + "/a.doc", "wb").write(b); subprocess.run(["soffice", f"-env:UserInstallation=file://{t}/p", "--headless", "--convert-to", "txt:Text (encoded):UTF8", "--outdir", t, t + "/a.doc"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=50); return decode(open(t + "/a.txt", "rb").read())
+def pictures(x, b):
+    """HTML に変換すると、グラフや図形がシートごとに PNG で出る。HTML は、どの画像がどのシートのものかを知るためだけに使い、画面には渡さない"""
+    if x not in ("xlsx", "xlsm", "xls"): raise ValueError(x)
+    out = []; size = 0
+    with tempfile.TemporaryDirectory() as t:
+        open(f"{t}/a.{x}", "wb").write(b); os.mkdir(t + "/o"); subprocess.run(["soffice", f"-env:UserInstallation=file://{t}/p", "--headless", "--convert-to", "html", "--outdir", t + "/o", f"{t}/a.{x}"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=50)
+        h = open(t + "/o/a.html", encoding="utf-8", errors="replace").read(); at = ""   # シートが1つだけのときは、名前が出ない
+        for m in re.finditer(r'<A NAME="table\d+"><h1>[^<]*<em>(.*?)</em>|<img src="([^"/]+\.png)"', h, re.I | re.S):
+            if m[1] is not None: at = html.unescape(m[1]); continue
+            p = os.path.join(t, "o", os.path.basename(urllib.parse.unquote(m[2])))
+            if len(out) >= PICTURES or not os.path.isfile(p) or (size := size + os.path.getsize(p)) > 8 << 20: break
+            out.append({"sheet": at or "", "png": base64.b64encode(open(p, "rb").read()).decode()})
+    return {"pictures": out}
 def make(x, b):
     if x in ("xlsx", "xlsm"): return excel(b)
     if x == "xls": return old(b)
-    if x in ("csv", "tsv"): return {"kind": "table", "sheets": [sheet("", [[cell(v, n=bool(re.fullmatch(r"-?[\d,]+(\.\d+)?", v))) for v in r[:COLS + 1]] for r in itertools.islice(csv.reader(io.StringIO(decode(b)), delimiter="\t" if x == "tsv" else ","), ROWS + 1)])], "charts": 0, "moreSheets": False}
+    if x in ("csv", "tsv"): return {"kind": "table", "sheets": [sheet("", [[cell(v, n=bool(re.fullmatch(r"-?[\d,]+(\.\d+)?", v))) for v in r[:COLS + 1]] for r in itertools.islice(csv.reader(io.StringIO(decode(b)), delimiter="\t" if x == "tsv" else ","), ROWS + 1)])], "pictures": False, "moreSheets": False}
     if x in ("txt", "md"): return words(decode(b))
     if x == "pdf": return words(subprocess.run(["pdftotext", "-layout", "-l", "30", "-", "-"], input=b, capture_output=True, check=True, timeout=50).stdout.decode(errors="replace"))
     return words({"docx": docx, "pptx": pptx, "doc": doc}[x](b))
 if __name__ == "__main__":
     import warnings; warnings.filterwarnings("ignore")
-    json.dump(make(sys.argv[1], sys.stdin.buffer.read()), sys.stdout, ensure_ascii=False)
+    json.dump((pictures if sys.argv[2:] == ["pictures"] else make)(sys.argv[1], sys.stdin.buffer.read()), sys.stdout, ensure_ascii=False)

@@ -2,4 +2,7 @@
 export type Cell = { t: string; n?: true; b?: true; c?: string; f?: string };
 /** more は、大きいため途中までしか入っていないこと */
 export type Sheet = { name: string; rows: Cell[][]; more: boolean };
-export type Preview = { kind: "table"; sheets: Sheet[]; charts: number; moreSheets: boolean } | { kind: "text"; text: string; more: boolean };
+/** グラフ、図形、画像。src は PNG の data: URL。sheet は、シートが1つだけのときは空 */
+export type Picture = { sheet: string; src: string };
+/** pictures は、グラフや図があるか（別に受け取る） */
+export type Preview = { kind: "table"; sheets: Sheet[]; pictures: boolean; moreSheets: boolean } | { kind: "text"; text: string; more: boolean };

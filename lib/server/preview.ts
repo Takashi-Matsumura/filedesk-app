@@ -1,5 +1,5 @@
-import type { Cell, Preview, Sheet } from "../preview";
-import { previewable } from "../kinds";
+import type { Cell, Picture, Preview, Sheet } from "../preview";
+import { drawable, previewable } from "../kinds";
 import { desk } from "./backend";
 import { Fail } from "./fail";
 import { encodeName } from "./handler";
@@ -31,6 +31,30 @@ export async function preview(s: Session, name: string): Promise<Preview> {
   } catch (e) {
     throw e instanceof Fail ? e : new Fail(502, "プレビューを作れませんでした。受け取って確かめてください");
   }
-  if (d.kind === "table") return { kind: "table", sheets: list(d.sheets, 30).map(sheet), charts: Number.isInteger(d.charts) ? (d.charts as number) : 0, moreSheets: d.moreSheets === true };
+  if (d.kind === "table") return { kind: "table", sheets: list(d.sheets, 30).map(sheet), pictures: d.pictures === true, moreSheets: d.moreSheets === true };
   return { kind: "text", text: text(d.text, 60_000), more: d.more === true };
+}
+
+/** 小さすぎず大きすぎない PNG だけを通す。種類は名乗りではなく中身で確かめる */
+function png(v: unknown): string | undefined {
+  if (typeof v !== "string") return;
+  const b = Buffer.from(v, "base64");
+  if (b.length < 33 || b.subarray(0, 8).toString("latin1") !== "\x89PNG\r\n\x1a\n" || b.subarray(12, 16).toString("latin1") !== "IHDR") return;
+  const [w, h] = [b.readUInt32BE(16), b.readUInt32BE(20)];
+  if (w > 0 && h > 0 && w <= 5000 && h <= 5000) return `data:image/png;base64,${b.toString("base64")}`;
+}
+
+/** Excel のグラフ、図形、画像。表より時間がかかるので、別に受け取る */
+export async function pictures(s: Session, name: string): Promise<Picture[]> {
+  if (!drawable(name)) throw new Fail(415, "この種類のファイルのグラフは表示できません");
+  let d: Record<string, unknown>;
+  try {
+    d = JSON.parse((await desk(s, "GET", `/pictures/${encodeName(name)}`)).toString()) ?? {};
+  } catch (e) {
+    throw e instanceof Fail ? e : new Fail(502, "グラフを表示できませんでした");
+  }
+  return list(d.pictures, 20).flatMap((p) => {
+    const src = png(p.png);
+    return src ? [{ sheet: text(p.sheet, 100), src }] : [];
+  });
 }
