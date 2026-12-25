@@ -214,11 +214,11 @@ const column = (i: number): string => (i < 26 ? "" : column(Math.floor(i / 26) -
 const dark = (c: string) => parseInt(c.slice(1, 3), 16) * 0.3 + parseInt(c.slice(3, 5), 16) * 0.59 + parseInt(c.slice(5, 7), 16) * 0.11 < 130;
 const paint = (c: Cell) => (c.c ? { backgroundColor: c.c, color: dark(c.c) ? "#fff" : undefined } : undefined);
 
-function Grid({ sheet }: { sheet: Sheet }) {
+export function Grid({ sheet, small }: { sheet: Sheet; small?: boolean }) {
   const width = Math.max(...sheet.rows.map((r) => r.length));
   const head = "sticky z-10 border-r border-b border-neutral-300 bg-neutral-100 px-2 text-center font-normal text-neutral-500";
   return (
-    <table className="border-separate border-spacing-0 text-sm leading-6 tabular-nums">
+    <table className={`border-separate border-spacing-0 tabular-nums ${small ? "text-xs leading-5" : "text-sm leading-6"}`}>
       <thead>
         <tr>
           <th className={`${head} top-0 left-0 z-20`} />
