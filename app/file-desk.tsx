@@ -5,6 +5,7 @@ import { flushSync } from "react-dom";
 import { ACCEPT, extension, MAX_FILE, previewable } from "@/lib/kinds";
 import { Answer } from "./answer";
 import { api, ApiError, message, post, type Ai, type FileRow, type Message, type State } from "./api-client";
+import { CHECKED } from "./checks";
 import { BLANK, EXAMPLES, FILE_BLANK } from "./examples";
 import { useNotice } from "./notice";
 import { Peek } from "./peek";
@@ -601,7 +602,7 @@ export function FileDesk() {
       )}
 
       {state && (
-        <footer className={`fixed inset-x-0 bottom-0 border-t text-sm ${state.ai ? "border-neutral-200 bg-white" : "border-amber-300 bg-amber-100"}`}>
+        <footer className={`fixed inset-x-0 bottom-0 z-10 border-t text-sm ${state.ai ? "border-neutral-200 bg-white" : "border-amber-300 bg-amber-100"}`}>
           {soon && (
             <div id="soon" className="border-b border-amber-300 bg-amber-100">
               <div className="mx-auto flex max-w-400 flex-wrap items-center gap-x-4 gap-y-2 px-5 sm:px-8 py-3">
@@ -734,7 +735,7 @@ function AiStatus({ ai }: { ai: Ai }) {
       <span aria-hidden className={`size-2.5 rounded-full ${look}`} />
       <span>
         生成 AI: <strong>{ai.name}</strong>
-        {ai.model !== ai.name && <span className="text-neutral-500">（{ai.model}）</span>}
+        {ai.model !== ai.name && <span className="text-neutral-500 max-sm:hidden">（{ai.model}）</span>}
       </span>
       <span className={ai.state === "down" ? "font-bold text-red-700" : "text-neutral-600"}>{note}</span>
     </p>
@@ -803,9 +804,9 @@ function TurnView({ turn, busy, files, locked, onPreview, onReceive, onReceiveAl
   return (
     <>
       {turn.request !== undefined && (
-        <div className="sticky top-0 bg-white pb-2">
+        <div className="sticky top-0 z-10 bg-white pb-2">
           <div className="flex items-start rounded-lg bg-brand-soft pr-1">
-            <div className="request max-h-32 min-w-0 flex-1 overflow-y-auto py-2.5 pl-4 break-words whitespace-pre-wrap">
+            <div className="request max-h-34 min-w-0 flex-1 overflow-y-auto py-2.5 pl-4 break-words whitespace-pre-wrap">
               <span className="mr-2 font-bold text-brand">依頼</span>
               {turn.request}
             </div>
@@ -836,6 +837,7 @@ function TurnView({ turn, busy, files, locked, onPreview, onReceive, onReceiveAl
               <div key={f.name} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1">
                 <span className="flex-1 basis-60 break-all">
                   {f.name} <span className="text-sm whitespace-nowrap text-neutral-600">（{f.status}）</span>
+                  <Checked file={f} />
                 </span>
                 {f.status === "変更" && <IconButton icon="undo" label="渡したときの中身に戻す" about={f.name} disabled={locked} onClick={() => onRevert(f)} />}
                 <IconButton icon="eye" label="中身を見る" about={f.name} disabled={!previewable(f.name)} onClick={() => onPreview(f.name)} />
@@ -870,6 +872,34 @@ function TurnView({ turn, busy, files, locked, onPreview, onReceive, onReceiveAl
         )}
       </div>
     </>
+  );
+}
+
+/** 自動の検算をしたか。AI の答えではなく、道具の記録から出す。検算していないときは、数字を確かめるよう促す */
+function Checked({ file: { checks, name } }: { file: FileRow }) {
+  if (!checks) return null;
+  const id = `checked-${name}`;
+  return (
+    <span className={`checked flex flex-wrap items-center gap-x-1 text-sm ${checks.length ? "font-bold text-brand" : "text-amber-800"}`}>
+      {checks.length > 0 && <Icon name="check" className="size-4" />}
+      <span tabIndex={0} aria-describedby={id} className="group relative cursor-help">
+        {checks.length ? checks.map((k) => CHECKED[k].text).join("、") : "自動の検算はしていません。数字を確かめてください"}
+        <Tip id={id} align="left">
+          {checks.length ? (
+            <>
+              {checks.map((k) => (
+                <span key={k} className="block">
+                  {CHECKED[k].about}
+                </span>
+              ))}
+              依頼どおりの内容かは、中身を見て確かめてください
+            </>
+          ) : (
+            "AI が自分で作ったか、書き換えた内容です"
+          )}
+        </Tip>
+      </span>
+    </span>
   );
 }
 

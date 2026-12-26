@@ -61,10 +61,11 @@ def name(q):
     n = urllib.parse.unquote(q)
     if not NAME.fullmatch(n): raise Fail(400, "ファイル名が使えません")
     return n
+CK = {}   # 依頼で作られた・変わった Excel の、（そのときの rev、xl が確かめたこと）。あとで中身が変われば rev が合わなくなり、使われない
 def files():
     old = set(git("ls-tree", "-z", "--name-only", "HEAD").stdout.decode(errors="replace").split("\0")); ch = set(git("diff", "-z", "--name-only", "HEAD").stdout.decode(errors="replace").split("\0")); o = []
     for e in sorted(os.scandir(W), key=lambda e: e.name):
-        if NAME.fullmatch(e.name) and e.is_file(follow_symlinks=False): z = e.stat(follow_symlinks=False); o.append({"name": e.name, "size": z.st_size, "age": max(0, time.time() - z.st_mtime), "rev": z.st_mtime_ns // 1000000, "status": "新規" if e.name not in old else "変更" if e.name in ch else "元のまま"})
+        if NAME.fullmatch(e.name) and e.is_file(follow_symlinks=False): z = e.stat(follow_symlinks=False); o.append({"name": e.name, "size": z.st_size, "age": max(0, time.time() - z.st_mtime), "rev": z.st_mtime_ns // 1000000, "status": "新規" if e.name not in old else "変更" if e.name in ch else "元のまま", **({"checks": CK[e.name][1]} if CK.get(e.name, (None,))[0] == z.st_mtime_ns // 1000000 else {})})
     return o[:200]
 def read(n):
     try: fd = os.open(f"{W}/{n}", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -150,11 +151,41 @@ def finish(before):
             if os.path.exists(tmp): os.unlink(tmp)
         with L: J["messages"].append({"who": "step", "text": "数式の計算（自動）", "file": n, "at": int(time.monotonic() - C["start"])})
     return notes
+def records():
+    """xl が残した記録。AI も書ける場所なので、間違いに気づくためのもので、守りには使わない"""
+    try:
+        with os.fdopen(os.open("/tmp/.xl-log", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f: b = f.read(4 << 20) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else b""
+    except OSError: return []
+    o = []
+    for l in b.decode(errors="replace").splitlines():
+        try:
+            r = json.loads(l); g = {"kind": str(r["kind"]), "name": str(r["name"]), "out": str(r["out"]), "in": [str(x) for x in r["in"]], "notes": [str(x) for x in r["notes"]]}
+            o.append(g)
+        except (ValueError, KeyError, TypeError): pass
+    return o
+def proof(before, n0):
+    """この依頼で作られた・変わった Excel を、xl の記録で元までたどる。利用者が渡したファイルから xl だけで作られていれば、確かめたことを残す。途中で AI が自分で書き換えていれば、空にする。xl が見つけた注意も返す"""
+    R = records(); by = {r["out"]: r for r in R}; new = R[n0:]; notes = []; rv = revs(); given = set()
+    for x in git("ls-tree", "-z", "--name-only", "HEAD").stdout.decode(errors="replace").split("\0"):
+        if x and (c := git("show", f"HEAD:{x}")).returncode == 0: given.add(hashlib.sha256(c.stdout).hexdigest())
+    for n, h in marks().items():
+        if not n.lower().endswith((".xlsx", ".xlsm")) or before.get(n) == h: continue
+        todo = [h.hex()]; used = []; seen = set(); ok = True
+        while todo:
+            x = todo.pop()
+            if x in seen or x in given: continue
+            seen.add(x); r = by.get(x)
+            if r: used.append(r); todo += r["in"]
+            else: ok = False
+        CK[n] = (rv.get(n), [k for k in ("sum", "stack", "tidy") if ok and any(r["kind"] == k for r in used)])
+        t = [m for r in new if any(r is u for u in used) for m in r["notes"]] or [m for r in [r for r in new if r["name"] == n and r["kind"] != "keep"][-1:] for m in r["notes"]]   # AI があとで書き換えていても、最後に見つけた注意は伝える
+        if t: notes.append(f"「{n}」を作るときに、次のことが見つかりました:" + "".join("\n・" + m for m in dict.fromkeys(t))[:1500])
+    return notes
 def work(text, head):
     a = ["opencode", "run", "--server", "http://%s:%d" % OC, "--auto", "--format", "json"] + (["--session", run["sid"]] if run["sid"] else []) + [head + text]   # 先頭に文字を付け、依頼文がオプションと解釈されないようにする
     said = False; notes = []; made = []; before = None; t = threading.Timer(LIMIT, stop)   # 上限には、終わったあとの計算も含める
     try:
-        before = marks(); seen = revs()
+        before = marks(); seen = revs(); n0 = len(records())
         p = subprocess.Popen(a, cwd=W, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True); run["p"] = p; t.start()
         for l in p.stdout:
             try: e = json.loads(l)
@@ -170,6 +201,8 @@ def work(text, head):
     except Exception as e: print("失敗:", repr(e))
     finally: t.cancel()
     try: made = [n for n, h in marks().items() if before is not None and before.get(n) != h]   # この依頼で作られた・変わったファイル
+    except Exception as e: print("失敗:", repr(e))
+    try: notes = notes + (proof(before, n0) if before is not None else [])
     except Exception as e: print("失敗:", repr(e))
     with L:
         if run["stopped"]: J["messages"].append({"who": "system", "text": "作業を中断しました。途中のファイルが残っていることがあります。"})
@@ -260,8 +293,10 @@ class H(http.server.BaseHTTPRequestHandler):
                 c = next((c for h in q if (c := git("show", f"{h}:{g}")).returncode == 0), None)   # 消したファイルでも、最後に渡されたものを使う
                 if not c: raise Fail(404, "元のファイルがありません")
                 src = "/tmp/label-source" + os.path.splitext(g)[1]; open(src, "wb").write(c.stdout)
+                same = f in CK and CK[f][0] == revs().get(f)
                 x = subprocess.run(["xl", "label", f"{W}/{f}", src], capture_output=True, text=True, timeout=60); os.unlink(src)
                 if x.returncode: raise Fail(409, "ラベルを付けられませんでした")
+                if same: CK[f] = (revs().get(f), CK[f][1])   # ラベルを付けても、確かめた中身は変わらない
                 r = {"ok": True}
             else: raise Fail(404, "ありません")
             code = 200
