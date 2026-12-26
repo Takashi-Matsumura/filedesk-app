@@ -882,15 +882,35 @@ function working(turn: Turn, files: FileRow[]) {
 }
 
 /** 操作の履歴の1行。左は、依頼してからの時間 */
-function Step({ text, at = 0, file }: Message) {
+function Step({ text, at = 0, file, command }: Message) {
   return (
-    <p className="step flex gap-3 px-4 text-sm text-neutral-600">
+    <div className="step flex gap-3 px-4 text-sm text-neutral-600">
       <span className="w-20 shrink-0 text-right tabular-nums">{duration(at)}</span>
-      <span className="min-w-0 break-words">
+      <div className="min-w-0 flex-1 break-words">
         {text}
         {file && <span className="ml-2 text-neutral-500">{file}</span>}
-      </span>
-    </p>
+        {command && <Command text={command} />}
+      </div>
+    </div>
+  );
+}
+
+/** AI が使ったコマンド。長いものは 1 行目だけを出し、押すと全体を出す */
+function Command({ text }: { text: string }) {
+  const [first, ...rest] = text.split("\n");
+  const box = "command mt-0.5 rounded bg-neutral-100 px-2 py-1 font-mono text-xs text-neutral-700";
+  if (!rest.length && first.length <= 60) return <code className={`${box} block break-all`}>{first}</code>;
+  return (
+    <details className={`${box} group/command`}>
+      <summary className="cursor-pointer truncate group-open/command:text-neutral-500" title="押すと、コマンドの全体を表示します">
+        <span className="group-open/command:hidden">
+          {first}
+          {rest.length > 0 && `（全${rest.length + 1}行）`}
+        </span>
+        <span className="hidden group-open/command:inline">コマンドの全体</span>
+      </summary>
+      <pre className="mt-1 max-h-60 overflow-auto break-all whitespace-pre-wrap">{text}</pre>
+    </details>
   );
 }
 

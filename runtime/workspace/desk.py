@@ -13,6 +13,11 @@ def did(q):
     st = q.get("state"); st = st if isinstance(st, dict) else {}; i = st.get("input"); c = i.get("command") if isinstance(i, dict) else None
     x = [XL[k] for k in dict.fromkeys(re.findall(r"(?:^|[;&|\n]\s*)xl\s+(\w+)", c)) if k in XL] if isinstance(c, str) else []
     return ("、".join(x) or DID.get(q.get("tool"), "作業")) + ("（失敗）" if st.get("status") == "error" else "")
+def how(q):
+    """操作1回分の、AI が実際に使ったコマンド。コマンドでない道具は、道具の名前と対象を書く"""
+    st = q.get("state"); i = st.get("input") if isinstance(st, dict) else None; i = i if isinstance(i, dict) else {}; t = i.get("command") or i.get("code")
+    if not isinstance(t, str): t = " ".join([str(q.get("tool") or "")] + [i[k] for k in ("pattern", "path") if isinstance(i.get(k), str)])
+    t = t.strip(); return t[:2000] + ("\n…（以下省略）" if len(t) > 2000 else "")
 J = {"state": "idle", "steps": 0, "doing": "", "messages": []}; run = {"p": None, "sid": None, "stopped": False}
 TOLD = {}   # 前の依頼のあとで、利用者が消したり、差し替えたり、戻したりしたファイル。次の依頼で AI に知らせる
 # 使っている AI。name と model は設定、served は AI サーバーが実際に答えたモデル。state は checking / ok / other（設定と違うモデル） / down
@@ -159,7 +164,7 @@ def work(text, head):
                 try: new = revs(); f = target(q, seen, new); seen = new; on = {"file": f} if f else {}
                 except Exception as x: print("失敗:", repr(x))   # 分からなくても、作業は続ける
             with L:
-                if e.get("type") == "tool_use": J["steps"] += 1; J["doing"] = DOING.get(q.get("tool"), "作業しています"); J["messages"].append({"who": "step", "text": did(q), "at": int(time.monotonic() - C["start"]), **on})
+                if e.get("type") == "tool_use": J["steps"] += 1; J["doing"] = DOING.get(q.get("tool"), "作業しています"); J["messages"].append({"who": "step", "text": did(q), "at": int(time.monotonic() - C["start"]), "command": how(q), **on})
                 elif e.get("type") == "text" and q.get("text", "").strip(): J["messages"].append({"who": "agent", "text": q["text"][:20000]}); said = True
         p.wait(); run["p"] = None; notes = finish(before)
     except Exception as e: print("失敗:", repr(e))
