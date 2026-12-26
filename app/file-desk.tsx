@@ -602,7 +602,7 @@ export function FileDesk() {
       )}
 
       {state && (
-        <footer className={`fixed inset-x-0 bottom-0 border-t text-sm ${state.ai ? "border-neutral-200 bg-white" : "border-amber-300 bg-amber-100"}`}>
+        <footer className={`fixed inset-x-0 bottom-0 z-10 border-t text-sm ${state.ai ? "border-neutral-200 bg-white" : "border-amber-300 bg-amber-100"}`}>
           {soon && (
             <div id="soon" className="border-b border-amber-300 bg-amber-100">
               <div className="mx-auto flex max-w-400 flex-wrap items-center gap-x-4 gap-y-2 px-5 sm:px-8 py-3">
@@ -735,7 +735,7 @@ function AiStatus({ ai }: { ai: Ai }) {
       <span aria-hidden className={`size-2.5 rounded-full ${look}`} />
       <span>
         生成 AI: <strong>{ai.name}</strong>
-        {ai.model !== ai.name && <span className="text-neutral-500">（{ai.model}）</span>}
+        {ai.model !== ai.name && <span className="text-neutral-500 max-sm:hidden">（{ai.model}）</span>}
       </span>
       <span className={ai.state === "down" ? "font-bold text-red-700" : "text-neutral-600"}>{note}</span>
     </p>
@@ -804,9 +804,9 @@ function TurnView({ turn, busy, files, locked, onPreview, onReceive, onReceiveAl
   return (
     <>
       {turn.request !== undefined && (
-        <div className="sticky top-0 bg-white pb-2">
+        <div className="sticky top-0 z-10 bg-white pb-2">
           <div className="flex items-start rounded-lg bg-brand-soft pr-1">
-            <div className="request max-h-32 min-w-0 flex-1 overflow-y-auto py-2.5 pl-4 break-words whitespace-pre-wrap">
+            <div className="request max-h-34 min-w-0 flex-1 overflow-y-auto py-2.5 pl-4 break-words whitespace-pre-wrap">
               <span className="mr-2 font-bold text-brand">依頼</span>
               {turn.request}
             </div>

@@ -62,7 +62,8 @@ export function Peek({ name, rev, note, fresh, acted, onOpen }: { name: string; 
   }, [sheet, before, quiet, fresh]);
 
   return (
-    <section id="peek" aria-label={`${note}: ${name}`} className="flex h-80 min-w-0 animate-appear flex-col overflow-hidden rounded-lg border border-neutral-300 motion-reduce:animate-none">
+    // isolate は、表の固定した行番号などが、画面の下の帯や依頼文の上に出ないようにするため
+    <section id="peek" aria-label={`${note}: ${name}`} className="isolate flex h-80 min-w-0 animate-appear flex-col overflow-hidden rounded-lg border border-neutral-300 motion-reduce:animate-none">
       <div className="flex items-center gap-2 border-b border-neutral-200 bg-neutral-50 pl-3 text-sm">
         <p className="min-w-0 flex-1 truncate" title={name}>
           <span className="mr-2 text-neutral-600">{note}</span>
