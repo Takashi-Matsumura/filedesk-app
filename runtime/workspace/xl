@@ -68,7 +68,7 @@ def guide(ps):
     ps = [p if re.fullmatch(r"[\w./][\w./-]*", p) else shlex.quote(p) for p in ps if p.lower().endswith((".xlsx", ".xlsm"))]
     if not ps: return
     print("次の作業は、プログラムを書かずに、このコマンドで行う（計算、検算、グラフなどの復元まで済む。見出しは上の表のとおりに書く）")
-    print(f"  項目ごと、月ごとの集計: xl sum {ps[0]} 保存先.xlsx rows=見出し cols=月:日付の見出し value=金額の見出し name=シート名")
+    print(f"  項目ごと、月ごとの集計（値は数式 SUMIFS で入る。新しいシートを足し、元のシートは変えない）: xl sum {ps[0]} 保存先.xlsx rows=見出し cols=月:日付の見出し value=金額の見出し name=シート名")
     print(f"  表記の統一: xl tidy {ps[0]} 保存先.xlsx 見出し=電話（ほかに 日付、数値、会社名、文字）")
     print(f"  同じ形の表の結合: xl stack 保存先.xlsx {' '.join(ps) if len(ps) > 1 else ps[0] + ' ほかのファイル…'} add=列の名前")
     print("  同じファイルへの追加や上書きを頼まれたときは、sum と tidy の保存先に、元と同じ名前を書く")

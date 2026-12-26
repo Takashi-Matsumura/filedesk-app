@@ -125,7 +125,7 @@ c, t = xl("sum", "明.xlsx", "計.xlsx", "rows=部署", "cols=月:日付", "valu
 ok("月ごと、部署ごとに集計する（月の初日と末日も入る）", c == 0 and g == [["部署", D(2026, 4, 1), D(2026, 5, 1), "合計"], ["営業部", 200, 350, 550], ["開発部", 300, 0, 300], ["合計", 500, 350, 850]] and "要確認" not in t, (t, g))
 ok("集計は数式で入り、元のファイルは変わらない", str(load_workbook("計.xlsx")["月別集計"]["B2"].value).startswith("=SUMIFS(") and open("明.xlsx", "rb").read() == H0)
 c, t = xl("check", "明.xlsx", "計.xlsx"); ok("集計しても、グラフと図形が残る", c == 0, t); c, t = xl("calc", "計.xlsx"); ok("集計の数式に、要確認が出ない", c == 0 and "要確認" not in t and "書き込んでいません" in t, t)
-c, t = xl("info", "明.xlsx"); ok("info で、集計などのコマンドをファイルの名前入りで知らせる", c == 0 and "xl sum 明.xlsx 保存先.xlsx" in t and "xl tidy 明.xlsx" in t and "xl stack 保存先.xlsx 明.xlsx ほかの" in t, t)
+c, t = xl("info", "明.xlsx"); ok("info で、集計などのコマンドをファイルの名前入りで知らせる", c == 0 and "xl sum 明.xlsx 保存先.xlsx" in t and "SUMIFS" in t and "元のシートは変えない" in t and "xl tidy 明.xlsx" in t and "xl stack 保存先.xlsx 明.xlsx ほかの" in t, t)
 c, t = xl("info", "明.xlsx", "計.xlsx"); ok("info に複数のファイルを渡すと、案内は1回で、結合に全部の名前が入る", c == 0 and t.count("xl sum ") == 1 and "xl stack 保存先.xlsx 明.xlsx 計.xlsx add=" in t, t)
 sheet("空 白(1).xlsx", [("a",), (1,)]); c, t = xl("info", "空 白(1).xlsx"); ok("空白や記号のある名前は、引用符で囲んで知らせる", c == 0 and "xl sum '空 白(1).xlsx' 保存先.xlsx" in t, t)
 c, t = xl("sum", "明.xlsx", "件.xlsx", "rows=部署"); ok("件数を数える", c == 0 and grid("件.xlsx", "部署別集計") == [["部署", "件数"], ["営業部", 3], ["開発部", 1], ["合計", 4]], t)
