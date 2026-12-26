@@ -18,7 +18,7 @@
       書き方をそろえる。種類は 電話、日付、数値、会社名、文字（全角と半角、余分な空白）。直したセルと、直せなかったセルを表示する
       例: xl tidy 名簿.xlsx 名簿.xlsx 電話番号=電話 会社名=会社名
 """
-import calendar, collections, contextlib, copy, datetime, io, math, os, posixpath, re, shlex, shutil, subprocess, sys, tempfile, unicodedata, zipfile
+import calendar, collections, contextlib, copy, datetime, hashlib, io, json, math, os, posixpath, re, shlex, shutil, subprocess, sys, tempfile, unicodedata, zipfile
 import warnings; warnings.filterwarnings("ignore")
 from lxml import etree
 from openpyxl import Workbook, load_workbook
@@ -476,10 +476,27 @@ def store(wb, src, dst, test=None):
         if test: test(vals)
         inject(q, dst, vals)
     return note
+def digest(p):
+    try:
+        with open(p, "rb") as f: return hashlib.sha256(f.read()).hexdigest()
+    except OSError: return ""
+def log(kind, dst, src, notes=()):
+    """何を元に何を作り、何を確かめたかを残す。窓口（desk.py）が、AI を通さずに利用者へ伝えるために読む。AI 向けの直し方と、内部の場所は省く"""
+    say = [re.sub(r"/(?:work|tmp)/", "", "".join(x for x in re.split(r"(?<=。)|(?<=\n)", n) if "xl " not in x)).strip() for n in notes]
+    try:
+        with open("/tmp/.xl-log", "a", encoding="utf-8") as f: f.write(json.dumps({"kind": kind, "name": os.path.basename(dst), "out": digest(dst), "in": src, "notes": [x[:400] for x in say if x][:20]}, ensure_ascii=False) + "\n")
+    except OSError: pass
+def kept(src, dst, f, *a):
+    """表の値を変えない操作（計算、復元、移動、ラベル、形式の変換）。中身が変わったら、つながりだけを残す"""
+    h = digest(src); code = None
+    try: f(*a)
+    except SystemExit as e: code = e.code
+    if not code and digest(dst) not in ("", h): log("keep", dst, [h])
+    if code is not None: sys.exit(code)
 def tell(notes):
     if notes: print("【要確認】必要なことは利用者に伝えてください:\n  " + "\n  ".join(notes))
 def total(p, dst, rows, cols=None, value=None, sheet=None, name=None):
-    usable(p); target(dst, p); V = values(p); spec = []
+    usable(p); target(dst, p); h = digest(p); V = values(p); spec = []
     for x in (rows, cols):
         if x: m = re.fullmatch(r"(月|month|日|day)[:：](.+)", x); spec.append((norm(m[2] if m else x), {"month": "月", "day": "日"}.get(m[1], m[1]) if m else ""))
     ws, top, N = table(V, p, [k for k, _ in spec] + ([value] if value else []), sheet); at = [N[k] for k, _ in spec]; vc = N[norm(value)] if value else None
@@ -543,14 +560,14 @@ def total(p, dst, rows, cols=None, value=None, sheet=None, name=None):
     note = store(wb, p, dst, test); print(f"{dst} にシート「{name}」を作りました。シート「{ws.title}」の {used}行を集計し、検算も合っています。計算、復元、失われたものの確認も済んでいます")
     for r in list(w.iter_rows())[:40]: print("    | " + " | ".join(f"{x.value:%Y年%-m月}" if isinstance(x.value, datetime.datetime) and "年" in x.number_format else show(got.get(x.coordinate, x.value)) for x in r))
     if end > 40: print(f"    （ほか {end - 40}行。総合計 {show(whole)}）")
-    note += [f"「{h}」が空か、日付ではないため、入っていない行: {some(e)}" for (h, _), e in zip(spec, empty) if e]
+    note += [f"「{h}」が空{'か、日付ではない' if u else 'の'}ため、入っていない行: {some(e)}" for (h, u), e in zip(spec, empty) if e]
     if lost and vc: note.append(f"入っていない行の「{norm(value)}」の合計: {show(lost)}")
     if odd: note.append(f"数値ではないため 0 とみなしたセル: {some(odd)}")
     if subs: note.append(f"小計や合計の行 {subs}行は、集計から除きました")
     for k in keys:
         g = collections.defaultdict(list); [g[re.sub(r"\s", "", company(x)).lower()].append(x) for x in k if isinstance(x, str)]
         note += [f"書き方が違うだけで、同じものかもしれません: {'、'.join(f'「{x}」' for x in v)}" for v in g.values() if len(v) > 1]
-    tell(note)
+    log("sum", dst, [h], note); tell(note)
 def stack(dst, *src, add=None, sheet=None, header=None):
     [usable(x) for x in src]; target(dst)
     if any(os.path.abspath(dst) == os.path.abspath(x) for x in src): die("保存先は、元のファイルとは別の名前にしてください")
@@ -603,6 +620,7 @@ def stack(dst, *src, add=None, sheet=None, header=None):
         if v.max_row - 1 != len(out) or any(not close(again[k], sums[k]) for k in sums): die("読み直すと、行の数か合計が合わないため、保存していません。この作業は openpyxl で行ってください")
         inject(q, dst, {})
     print(f"{dst} のシート「まとめ」に、合わせて {len(out)}行を入れました。読み直して、行の数と合計が合うことも確かめました" + "".join(f"\n  {k}の合計 {show(x)}" for k, x in sums.items()))
+    log("stack", dst, [digest(x) for x in src], note)
     if any(labels(x) for x in src): note.append(f"元のファイルに秘密度ラベルがあります。xl label {dst} {' '.join(src)} で付けてください")
     tell(note)
 DASH = re.compile(r"[‐‑‒–—―−ー─]")
@@ -641,7 +659,7 @@ def company(v):
     return re.sub(r"\s*(株式会社|有限会社|合同会社)\s*", r"\1", s)
 TIDY = {"電話": phone, "日付": date, "数値": number, "会社名": company, "文字": lambda v: clean(v) if isinstance(v, str) else v}
 def tidy(p, dst, spec, sheet=None):
-    usable(p); target(dst, p); wb = book(p, rich_text=True); ws, top, N = table(wb, p, list(spec), sheet); done, left, calcd, look = {}, [], [], 0
+    usable(p); target(dst, p); came = digest(p); wb = book(p, rich_text=True); ws, top, N = table(wb, p, list(spec), sheet); done, left, calcd, look = {}, [], [], 0
     for h, kind in spec.items():
         c = N[norm(h)]; cells = [x for (x,) in ws.iter_rows(min_row=top + 1, min_col=c, max_col=c) if not blank(x.value)]; f = TIDY[kind]
         if kind == "電話": g = [y.split("-") for x in cells if (y := phone(str(x.value))) and re.search(r"\d\D+\d", str(x.value))]; known = {(sum(map(len, y)), y[0]) for y in g}; f = lambda v: phone(v, known)
@@ -667,19 +685,19 @@ def tidy(p, dst, spec, sheet=None):
     print(f"{dst} のシート「{ws.title}」で、{len(done)}個のセルを直しました" + (f"。日付の表示の形も {look}個そろえました" if look else "") + ("" if bad else "。ほかのセルは変わっていません") + "。計算、復元、失われたものの確認も済んでいます")
     for x in list(done.values())[:60]: print("  " + x)
     if len(done) > 60: print(f"  （ほか {len(done) - 60}個）")
-    tell(note)
+    log("tidy", dst, [came] if not bad else [""], note); tell(note)   # ほかのセルが変わっていれば、元とのつながりを切り、確認済みにしない
 def split(a, keys):
     """「名前=値」の指定と、それ以外に分ける"""
     o = {k: v for x in a for k, e, v in [x.partition("=")] if e and k in keys and v}; return [x for x in a if "=" not in x or x.partition("=")[0] not in keys], o
 def usage(c, m): die(f"{m}\n" + "".join(re.findall(rf"^  xl {c} .*\n(?:      .*\n)*", __doc__, re.M)).rstrip())
 a = sys.argv[1:]
 if len(a) >= 2 and a[0] == "info": [info(p) for p in a[1:]]; guide(a[1:])
-elif len(a) in (2, 3) and a[0] == "calc": calc(*a[1:])
+elif len(a) in (2, 3) and a[0] == "calc": kept(a[1], a[-1], calc, *a[1:])
 elif len(a) == 3 and a[0] == "check": check(*a[1:])
-elif len(a) == 3 and a[0] == "restore": restore(*a[1:])
-elif len(a) in (4, 5) and a[0] == "move": move(*a[1:])
-elif len(a) >= 3 and a[0] == "label": label(*a[1:])
-elif len(a) == 3 and a[0] == "convert": soffice(os.path.splitext(a[2])[1].lstrip("."), a[1], a[2]); print("保存しました: " + a[2])
+elif len(a) == 3 and a[0] == "restore": kept(a[2], a[2], restore, *a[1:])
+elif len(a) in (4, 5) and a[0] == "move": kept(a[1], a[1], move, *a[1:])
+elif len(a) >= 3 and a[0] == "label": kept(a[1], a[1], label, *a[1:])
+elif len(a) == 3 and a[0] == "convert": kept(a[1], a[2], soffice, os.path.splitext(a[2])[1].lstrip("."), a[1], a[2]); print("保存しました: " + a[2])
 elif a and a[0] == "sum":
     f, o = split(a[1:], ("rows", "cols", "value", "sheet", "name"))
     if len(f) != 2 or "rows" not in o: usage("sum", "元のファイル、保存先、rows= を指定してください" + (f"（分からない指定: {'、'.join(f[2:])}）" if len(f) > 2 else ""))

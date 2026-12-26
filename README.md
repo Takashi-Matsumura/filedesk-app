@@ -109,6 +109,7 @@ python3 tests/web-check.py                             # Web アプリの全体
 ./run.sh exec test python3 - < tests/workspace-check.py  # 使えることと、拒否されること
 ./run.sh exec test python3 - < tests/xl-test.py          # 道具 xl
 ./run.sh exec test python3 - < tests/preview-test.py     # プレビュー
+docker run --rm -i --network none --tmpfs /work:uid=1000 --entrypoint python3 qwen-workspace:dev - < tests/proof-test.py   # 「検算済み」の印と注意
 ./run.sh down test
 ```
 
