@@ -114,7 +114,7 @@ python3 tests/web-check.py                             # Web アプリの全体
 
 `isolation-check.py` の、仮想マシンのファイルに目印が残らないことの確認は、Colima でだけ行う。
 
-AI の答えの正しさは、[検証問題](bench/README.md)で調べる。Gemma 4 12B での検証の記録は [docs/model-check.md](docs/model-check.md) にある。
+AI の答えの正しさは、[検証問題](bench/README.md)で調べる。Gemma 4 12B での検証の記録は [docs/model-check.md](docs/model-check.md) に、そこから分かったことと本番での再検証の手順は[テクニカルレポート](docs/technical-report.md)にある。
 
 ## 主なファイル
 
