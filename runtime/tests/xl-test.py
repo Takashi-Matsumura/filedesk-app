@@ -112,4 +112,37 @@ for n, c in (("文字の日付", ('">=2026-04-01"', '"<2026-04-30"')), ("EOMONTH
 t = cond(('">=2026-04-01"', '"<=2026-05-01"')); ok("次の月の初日が混ざる条件を見つける", "1件" in t and "次の月の初日" in t, t)
 t = cond(('">=2026-04-01"', '"<=2026-04-30"'), ('">=2026-04-01"', '"<2026-05-01"'), ('">2026-03-31"', '"<2026-05-01"'), ('">="&DATE(2026,4,1)', '"<"&DATE(2026,5,1)'), ('">="&A1', '"<="&EOMONTH(A1,0)'), ('">="&A1', '"<"&EOMONTH(A1,0)+1'), ('">=2026-04-01"', '"<=2026-04-01"'), ('"<>2026-04-01"',), ('">2026-04-10"', '"<2026-04-20"'))
 ok("正しい条件には何も言わない", "要確認" not in t and "エラーなし" in t, t)
+# ---- よくある作業（sum、stack、tidy） ----
+D = __import__("datetime").datetime
+def sheet(p, rows, title="明細", more=None):
+    wb = Workbook(); w = wb.active; w.title = title; [w.append(list(r)) for r in rows]
+    if more: more(wb)
+    wb.save(p)
+def grid(p, s): return [[x for x in r] for r in load_workbook(p, data_only=True)[s].iter_rows(values_only=True)]
+ROWS = [("日付", "部署", "数量", "単価", "金額"), (D(2026, 4, 1), "営業部", 2, 100, "=C2*D2"), (D(2026, 4, 30, 23, 0), "開発部", 1, 300, "=C3*D3"), (D(2026, 5, 1), "営業部", 3, 100, "=C4*D4"), (D(2026, 5, 31), "営業部", 1, 50, "=C5*D5")]
+sheet("明.xlsx", ROWS, more=lambda wb: chart(wb.active, "H2")); patch("明.xlsx", box); H0 = open("明.xlsx", "rb").read()
+c, t = xl("sum", "明.xlsx", "計.xlsx", "rows=部署", "cols=月:日付", "value=金額", "name=月別集計"); g = grid("計.xlsx", "月別集計") if c == 0 else t
+ok("月ごと、部署ごとに集計する（月の初日と末日も入る）", c == 0 and g == [["部署", D(2026, 4, 1), D(2026, 5, 1), "合計"], ["営業部", 200, 350, 550], ["開発部", 300, 0, 300], ["合計", 500, 350, 850]] and "要確認" not in t, (t, g))
+ok("集計は数式で入り、元のファイルは変わらない", str(load_workbook("計.xlsx")["月別集計"]["B2"].value).startswith("=SUMIFS(") and open("明.xlsx", "rb").read() == H0)
+c, t = xl("check", "明.xlsx", "計.xlsx"); ok("集計しても、グラフと図形が残る", c == 0, t); c, t = xl("calc", "計.xlsx"); ok("集計の数式に、要確認が出ない", c == 0 and "要確認" not in t and "書き込んでいません" in t, t)
+c, t = xl("sum", "明.xlsx", "件.xlsx", "rows=部署"); ok("件数を数える", c == 0 and grid("件.xlsx", "部署別集計") == [["部署", "件数"], ["営業部", 3], ["開発部", 1], ["合計", 4]], t)
+c, t = xl("sum", "明.xlsx", "x1.xlsx", "rows=部所", "value=金額"); ok("見出しが違うと、ある見出しを知らせて止まる", c == 2 and "日付、部署、数量" in t and not os.path.exists("x1.xlsx"), t)
+c, t = xl("sum", "計.xlsx", "計.xlsx", "rows=部署", "value=金額", "name=月別集計"); ok("同じ名前のシートがあれば止まる", c == 2 and "すでにあります" in t, t)
+c, t = xl("sum", "明.xlsx", "x1.xlsx", "row=部署"); ok("指定を間違えると、使い方を出す", c == 2 and "rows=見出し" in t and "xl stack" not in t, t)
+sheet("文字.xlsx", [("部署", "金額"), ("営業部", 100), ("営業部", "１，０００円")]); c, t = xl("sum", "文字.xlsx", "x1.xlsx", "rows=部署", "value=金額"); ok("文字で入った数値があると、直し方を知らせて止まる", c == 2 and "B3" in t and "xl tidy" in t and not os.path.exists("x1.xlsx"), t)
+c, t = xl("tidy", "文字.xlsx", "数.xlsx", "金額=数値"); a = xl("sum", "数.xlsx", "数.xlsx", "rows=部署", "value=金額"); ok("数値に直してから、同じファイルに集計できる", c == a[0] == 0 and grid("数.xlsx", "部署別集計")[-1] == ["合計", 1100], t + a[1])
+sheet("小計.xlsx", [("売上の一覧",), (None,), ("部署", "金額"), ("営業部", 100), ("小計", 100), ("営業部 ", 20), (None, 5), ("開発部", "未定"), ("合計", 125)])
+c, t = xl("sum", "小計.xlsx", "x2.xlsx", "rows=部署", "value=金額"); ok("小計を除き、空の部署と未定の金額と似た名前を知らせる", c == 0 and grid("x2.xlsx", "部署別集計")[-1] == ["合計", 120] and all(x in t for x in ("2行は、集計から除きました", "A7", "合計: 5", "未定", "同じものかも")), t)
+sheet("星.xlsx", [("品", "数"), ("A*", 1), ("AB", 2)]); c, t = xl("sum", "星.xlsx", "x3.xlsx", "rows=品", "value=数"); ok("数式と検算が合わないときは、保存しない", c == 2 and "検算が合わない" in t and not os.path.exists("x3.xlsx"), t)
+sheet("売_東京.xlsx", [("月", "商品", "売上"), ("4月", "ペン", 10), ("5月", "ペン", "=5*4"), ("合計", None, "=SUM(C2:C3)")], "売上"); sheet("売_大阪.xlsx", [("商品", "月", "売上", "備考"), ("ノート", "4月", 7, "=1/0")], "売上")
+c, t = xl("stack", "全.xlsx", "売_東京.xlsx", "売_大阪.xlsx", "add=支店"); g = grid("全.xlsx", "まとめ") if c == 0 else t
+ok("見出しの順が違う表もつなぐ", c == 0 and g == [["支店", "月", "商品", "売上", "備考"], ["東京", "4月", "ペン", 10, None], ["東京", "5月", "ペン", 20, None], ["大阪", "4月", "ノート", 7, "#DIV/0!"]], (t, g)); ok("増えた見出しと除いた合計とエラーを知らせ、合計を出す", "D2 #DIV/0!" in t and "列を足しました）: 備考" in t and "1行は除きました" in t and "売上の合計 37" in t, t)
+sheet("二枚.xlsx", [("a", "b"), (1, 2)], more=lambda wb: wb.create_sheet("他").append(["a", "b"])); c, t = xl("stack", "x4.xlsx", "二枚.xlsx"); ok("シートが複数あれば、選ばせる", c == 2 and "明細、他" in t, t)
+for a in (("init", "-q"), ("add", "売_東京.xlsx"), ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x")): subprocess.run(["git", *a], check=True)
+c, t = xl("stack", "売_東京.xlsx", "売_大阪.xlsx"); ok("渡されたファイルを、つないだ結果で上書きしない", c == 2 and "上書きしません" in t, t)
+sheet("名.xlsx", [("会社名", "電話", "日", "額", "番号"), ("（株）架空", "0312345678", "令和8年5月1日", "△1,200", "0012"), ("見本 ㈱", "０９０ー1234ー5678", "2026.5.2", "¥3,000", "0013"), ("例示（同）", "092-123-4567", D(2026, 5, 3), 5, "0014"), ("ＡＢ  商店 ", "0921234567", "5/4", "2万", "0015"), ("株式会社 架空", "0991234567", "20260505", "=1+1", "0016")])
+c, t = xl("tidy", "名.xlsx", "直.xlsx", "会社名=会社名", "電話=電話", "日=日付", "額=数値", "番号=数値"); g = grid("直.xlsx", "明細")[1:] if c == 0 else [[t] * 5] * 5
+ok("会社名をそろえる", [r[0] for r in g] == ["株式会社架空", "見本株式会社", "例示合同会社", "AB 商店", "株式会社架空"], g); ok("電話番号をそろえる（市外局番は同じ列にならい、分からなければ変えない）", [r[1] for r in g] == ["03-1234-5678", "090-1234-5678", "092-123-4567", "092-123-4567", "0991234567"], g)
+ok("日付をそろえる（年がなければ変えない）", [r[2] for r in g] == [D(2026, 5, 1), D(2026, 5, 2), D(2026, 5, 3), "5/4", D(2026, 5, 5)], g); ok("数値に直す（番号と単位付きは変えない）", [r[3] for r in g] == [-1200, 3000, 5, "2万", 2] and [r[4] for r in g] == ["0012", "0013", "0014", "0015", "0016"], g)
+ok("直せなかったセルと数式を知らせる", all(x in t for x in ("B6「0991234567」", "C5「5/4」", "D5「2万」", "数式のセルは変えていません: D6", "ほかのセルは変わっていません")), t); H0 = os.path.getmtime("直.xlsx"); c, t = xl("tidy", "直.xlsx", "直.xlsx", "会社名=会社名"); ok("直すところがなければ、保存しない", c == 0 and "直すところはありません" in t and os.path.getmtime("直.xlsx") == H0, t)
 print("すべて OK" if not bad else f"NG {bad}件"); raise SystemExit(bool(bad))

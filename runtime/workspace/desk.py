@@ -7,7 +7,7 @@ NAME = re.compile(r"[^/\\\x00-\x1f\x7f.][^/\\\x00-\x1f\x7f]{0,120}"); L = thread
 DOING = {"read": "ファイルを読んでいます", "write": "ファイルを作っています", "edit": "ファイルを直しています", "shell": "処理を実行しています", "bash": "処理を実行しています", "execute": "処理を実行しています"}
 # 操作の履歴に出す名前。コマンドや内部の場所は出さない。成功したとは限らないので、「〜しました」とは書かない
 DID = {"read": "ファイルの読み取り", "write": "ファイルの作成", "edit": "ファイルの修正", "shell": "処理の実行", "bash": "処理の実行", "execute": "処理の実行"}
-XL = {"info": "Excel の中身の確認", "calc": "数式の計算", "check": "失われたものがないかの確認", "restore": "グラフなどの復元", "move": "グラフの移動", "label": "秘密度ラベルの設定", "convert": "形式の変換"}
+XL = {"info": "Excel の中身の確認", "calc": "数式の計算", "check": "失われたものがないかの確認", "restore": "グラフなどの復元", "move": "グラフの移動", "label": "秘密度ラベルの設定", "convert": "形式の変換", "sum": "集計", "stack": "表の結合", "tidy": "表記の統一"}
 def did(q):
     """操作1回分の、履歴に出す名前"""
     st = q.get("state"); st = st if isinstance(st, dict) else {}; i = st.get("input"); c = i.get("command") if isinstance(i, dict) else None
