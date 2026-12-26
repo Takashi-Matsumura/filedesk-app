@@ -7,8 +7,8 @@ const BASE = process.env.FILEDESK_RUN_DIR ?? "/run/qwen";
 export type Workspace = { id: string; owner: string; password: string };
 /** age は、最後に変わってからの秒数。rev は、中身が変わると変わる数（古いイメージの作業環境は返さない） */
 export type FileInfo = { name: string; size: number; status: string; age: number; rev?: number };
-/** who が step のものは操作の履歴で、at は依頼からの秒数、file は操作していたファイル（分かるときだけ）。took（秒）、steps（操作の回数）、notes（確かめてほしいこと）、files（作られた・変わったファイルの名前）は、終わった依頼（who が user のもの）にだけ付く */
-export type Message = { who: "user" | "agent" | "system" | "step"; text: string; at?: number; file?: string; took?: number; steps?: number; notes?: string[]; files?: string[] };
+/** who が step のものは操作の履歴で、at は依頼からの秒数、file は操作していたファイル（分かるときだけ）、command は AI が使ったコマンド（自動の計算と、古いイメージの作業環境にはない）。took（秒）、steps（操作の回数）、notes（確かめてほしいこと）、files（作られた・変わったファイルの名前）は、終わった依頼（who が user のもの）にだけ付く */
+export type Message = { who: "user" | "agent" | "system" | "step"; text: string; at?: number; file?: string; command?: string; took?: number; steps?: number; notes?: string[]; files?: string[] };
 /** 使っている AI。name と model は設定、served は AI サーバーが実際に答えたモデル */
 export type AiInfo = { name: string; model: string; served: string; state: "checking" | "ok" | "other" | "down" };
 export type DeskState = {

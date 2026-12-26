@@ -553,11 +553,14 @@ export function FileDesk() {
               {/* 何度も変わるので、読み上げの対象（role="status"）には入れない */}
               {busy && state.job.elapsed !== undefined && state.job.quiet !== undefined && (
                 <span id="times" tabIndex={0} aria-describedby="times-tip" className="group relative cursor-help text-sm text-neutral-600 tabular-nums">
-                  {duration(state.job.elapsed)} / {duration(state.job.quiet)}
+                  今の操作 {duration(current(state.job.messages, state.job.elapsed))} / 全体 {duration(state.job.elapsed)}
+                  {state.job.quiet >= 60 && <span className="ml-2 text-amber-800">（AI の反応待ち {duration(state.job.quiet)}）</span>}
                   <Tip id="times-tip" align="left">
-                    左: 依頼してからの経過時間
+                    今の操作: 前の操作が終わってからの時間（AI が考えて、実行し終わるまで）
                     <br />
-                    右: AI が最後に反応してからの時間
+                    全体: 依頼してからの経過時間
+                    <br />
+                    AI の最後の反応: {duration(state.job.quiet)}前
                   </Tip>
                 </span>
               )}
@@ -712,6 +715,12 @@ function Bell({ on, toggle }: { on: boolean; toggle: () => Promise<boolean> }) {
   );
 }
 
+/** いま進めている操作にかかっている秒数。履歴の時刻は操作が終わったときのものなので、最後のものから数える */
+function current(messages: Message[], elapsed: number) {
+  const from = messages.findLastIndex((m) => m.who === "user");
+  return Math.max(0, elapsed - (messages.slice(from + 1).findLast((m) => m.who === "step")?.at ?? 0));
+}
+
 /** 使っている生成 AI と、つながっているか。設定と違うモデルが動いているときは、実際のモデルも出す */
 function AiStatus({ ai }: { ai: Ai }) {
   const [look, note] = {
@@ -856,7 +865,7 @@ function TurnView({ turn, busy, files, locked, onPreview, onReceive, onReceiveAl
                 )}
               </div>
             </details>
-            {now && <Peek name={now.name} rev={now.rev} note={now.note} onOpen={() => onPreview(now.name)} />}
+            {now && <Peek name={now.name} rev={now.rev} note={now.note} fresh={now.status === "新規"} acted={now.note === "操作中"} onOpen={() => onPreview(now.name)} />}
           </div>
         )}
       </div>
@@ -873,15 +882,35 @@ function working(turn: Turn, files: FileRow[]) {
 }
 
 /** 操作の履歴の1行。左は、依頼してからの時間 */
-function Step({ text, at = 0, file }: Message) {
+function Step({ text, at = 0, file, command }: Message) {
   return (
-    <p className="step flex gap-3 px-4 text-sm text-neutral-600">
+    <div className="step flex gap-3 px-4 text-sm text-neutral-600">
       <span className="w-20 shrink-0 text-right tabular-nums">{duration(at)}</span>
-      <span className="min-w-0 break-words">
+      <div className="min-w-0 flex-1 break-words">
         {text}
-        {file && <span className="ml-2 text-neutral-500">{file}</span>}
-      </span>
-    </p>
+        {/* ファイル名はコマンドに含まれるので、コマンドがないとき（自動の計算など）だけ出す */}
+        {command ? <Command text={command} /> : file && <span className="ml-2 text-neutral-500">{file}</span>}
+      </div>
+    </div>
+  );
+}
+
+/** AI が使ったコマンド。長いものは 1 行目だけを出し、押すと全体を出す */
+function Command({ text }: { text: string }) {
+  const [first, ...rest] = text.split("\n");
+  const box = "command mt-0.5 rounded bg-neutral-100 px-2 py-1 font-mono text-xs text-neutral-700";
+  if (!rest.length && first.length <= 60) return <code className={`${box} block break-all`}>{first}</code>;
+  return (
+    <details className={`${box} group/command`}>
+      <summary className="cursor-pointer truncate group-open/command:text-neutral-500" title="押すと、コマンドの全体を表示します">
+        <span className="group-open/command:hidden">
+          {first}
+          {rest.length > 0 && `（全${rest.length + 1}行）`}
+        </span>
+        <span className="hidden group-open/command:inline">コマンドの全体</span>
+      </summary>
+      <pre className="mt-1 max-h-60 overflow-auto break-all whitespace-pre-wrap">{text}</pre>
+    </details>
   );
 }
 
