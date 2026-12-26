@@ -9,10 +9,10 @@
   xl convert 元 新           形式を変える（xls→xlsx、xlsx→pdf など）
 よくある作業（計算、検算、グラフなどの復元、失われたものの確認まで行う）
   xl sum 元 新 rows=見出し [cols=見出し] [value=見出し] [sheet=シート] [name=新しいシート]
-      項目ごとの合計の表を、数式で新しいシートに作る。月ごとは「月:日付の見出し」と書く。value がなければ件数を数える
+      項目ごとの合計の表を、数式で新しいシートに作る。月ごとは「月:日付の見出し」、日ごとは「日:日付の見出し」と書く。value がなければ件数を数える
       例: xl sum 明細.xlsx 結果.xlsx rows=部署 cols=月:日付 value=金額 name=月別集計
   xl stack 新 元… [add=見出し] [sheet=シート] [header=見出しの行]
-      同じ形の表を、縦につないで1つにする。add を付けると、どのファイルの行かを示す列が付く。sheet=* ですべてのシート
+      同じ形の表を、縦につないで1つにする。add を付けると、どのファイルの行かを示す列を、ファイルの名前から付ける（先に列を足さなくてよい）。sheet=* ですべてのシート
       例: xl stack まとめ.xlsx 東京.xlsx 大阪.xlsx add=支店
   xl tidy 元 新 見出し=種類… [sheet=シート]
       書き方をそろえる。種類は 電話、日付、数値、会社名、文字（全角と半角、余分な空白）。直したセルと、直せなかったセルを表示する
@@ -472,8 +472,11 @@ def tell(notes):
 def total(p, dst, rows, cols=None, value=None, sheet=None, name=None):
     usable(p); target(dst, p); V = values(p); spec = []
     for x in (rows, cols):
-        if x: m = re.fullmatch(r"(?:月|month)[:：](.+)", x); spec.append((norm(m[1] if m else x), bool(m)))
+        if x: m = re.fullmatch(r"(月|month|日|day)[:：](.+)", x); spec.append((norm(m[2] if m else x), {"month": "月", "day": "日"}.get(m[1], m[1]) if m else ""))
     ws, top, N = table(V, p, [k for k, _ in spec] + ([value] if value else []), sheet); at = [N[k] for k, _ in spec]; vc = N[norm(value)] if value else None
+    for (k, unit), c, o in zip(spec, at, ("rows", "cols")):   # 日付をそのまま指定すると日ごとの表になる。月ごとのつもりのことが多いので、選ばせる
+        v = [x for r in ws.iter_rows(min_row=top + 1, values_only=True) if not blank(x := r[c - 1]) and not subtotal(r)]
+        if not unit and sum(isinstance(x, datetime.datetime) or isinstance(x, str) and not norm(x).isdigit() and date(x) is not None for x in v) * 2 > len(v): die(f"「{k}」は日付の列です。月ごとなら {o}=月:{k}、日ごとなら {o}=日:{k} と指定してください")
     name = name or spec[0][0] + "別集計"; wb = book(p, rich_text=True)
     if name.lower() in (x.lower() for x in wb.sheetnames): die(f"シート「{name}」はすでにあります。name= で別の名前を指定してください")
     if len(name) > 31 or re.search(r"[\[\]:*?/\\]", name): die("シートの名前は31文字までで、[ ] : * ? / \\ は使えません")
@@ -486,10 +489,10 @@ def total(p, dst, rows, cols=None, value=None, sheet=None, name=None):
         if not isnum(n):
             if not blank(n): (odd if number(n) is None else text).append(f"{where(vc)}「{n}」")
             n = 0
-        for i, ((_, month), c) in enumerate(zip(spec, at)):
+        for i, ((_, unit), c) in enumerate(zip(spec, at)):
             v = vs[c - 1]
-            if month and isinstance(v, datetime.datetime): v = datetime.datetime(v.year, v.month, 1)
-            elif month:
+            if unit and isinstance(v, datetime.datetime): v = datetime.datetime(v.year, v.month, 1 if unit == "月" else v.day)
+            elif unit:
                 if not blank(v) and date(v) is not None: text.append(f"{where(c)}「{v}」")
                 v = None
             if blank(v): empty[i].append(where(c)); v = None
@@ -501,16 +504,16 @@ def total(p, dst, rows, cols=None, value=None, sheet=None, name=None):
     if not used: die("集計できる行がありません。見出しの指定を確かめてください")
     R, C = [sorted(k) if all(map(isnum, k)) or all(isinstance(x, datetime.datetime) for x in k) else list(k) for k in keys] + ([] if cols else [[None]])
     q = "'" + ws.title.replace("'", "''") + "'!"; rg = lambda c: f"{q}${get_column_letter(c)}${top + 1}:${get_column_letter(c)}${ws.max_row}"
-    cond = lambda i, ref: f'{rg(at[i])},">="&{ref},{rg(at[i])},"<"&EDATE({ref},1)' if spec[i][1] else f"{rg(at[i])},{ref}"
+    cond = lambda i, ref: f'{rg(at[i])},">="&{ref},{rg(at[i])},"<"&{f"EDATE({ref},1)" if spec[i][1] == "月" else f"{ref}+1"}' if spec[i][1] else f"{rg(at[i])},{ref}"
     w = wb.create_sheet(name); end = len(R) + 2; last = len(C) + 1; whole = sum(want.values()); fmt = "#,##0" if all(float(v).is_integer() for v in want.values()) else "#,##0.00"
     def label(r, c, v, month=False):
         x = w.cell(r, c, v)
         if isinstance(v, str): x.data_type = "s"
         if isinstance(v, datetime.datetime): x.number_format = 'yyyy"年"m"月"' if month else "yyyy/m/d"
-    label(1, 1, "月" if spec[0][1] else spec[0][0]); label(end, 1, "合計")
-    for j, c in enumerate(C, 2): label(1, j, c if cols else norm(value) if value else "件数", bool(cols) and spec[1][1])
+    label(1, 1, "月" if spec[0][1] == "月" else spec[0][0]); label(end, 1, "合計")
+    for j, c in enumerate(C, 2): label(1, j, c if cols else norm(value) if value else "件数", bool(cols) and spec[1][1] == "月")
     for i, k in enumerate(R, 2):
-        label(i, 1, k, spec[0][1])
+        label(i, 1, k, spec[0][1] == "月")
         for j in range(2, last + 1): c = cond(0, f"$A{i}") + ("," + cond(1, f"{get_column_letter(j)}$1") if cols else ""); w.cell(i, j, f"=SUMIFS({rg(vc)},{c})" if vc else f"=COUNTIFS({c})")
     for j in range(2, last + 1): w.cell(end, j, f"=SUM({get_column_letter(j)}2:{get_column_letter(j)}{end - 1})")
     if cols:
