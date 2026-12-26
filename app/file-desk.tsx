@@ -768,13 +768,22 @@ type Results = {
 
 /** 新しいものほど上に出す。いちばん新しい依頼は開いておき、前の依頼は折りたたむ */
 function Log({ messages, busy, ...results }: { messages: Message[]; busy: boolean } & Results) {
+  // AI が使ったコマンドも出すか。ふだんは出さず、選んだ人には次からも出す
+  const [detail, setDetail] = useState(() => localStorage.getItem("detail") === "1");
   const all = turns(messages);
   if (!all.length) return null;
+  const more = {
+    detail,
+    onDetail: () => {
+      localStorage.setItem("detail", detail ? "0" : "1");
+      setDetail(!detail);
+    },
+  };
   const past = all.slice(0, -1);
   return (
     <div id="log">
       <section id="current">
-        <TurnView key={past.length} turn={all[all.length - 1]} busy={busy} {...results} />
+        <TurnView key={past.length} turn={all[all.length - 1]} busy={busy} {...results} {...more} />
       </section>
       {past.length > 0 && (
         <section id="past" className="mt-8">
@@ -784,7 +793,7 @@ function Log({ messages, busy, ...results }: { messages: Message[]; busy: boolea
               <details key={i} className="border-t border-neutral-200 py-2">
                 <summary className="cursor-pointer truncate">{t.request}</summary>
                 <div className="pt-2">
-                  <TurnView turn={t} busy={false} {...results} />
+                  <TurnView turn={t} busy={false} {...results} {...more} />
                 </div>
               </details>
             ))
@@ -796,7 +805,19 @@ function Log({ messages, busy, ...results }: { messages: Message[]; busy: boolea
 }
 
 /** 依頼は、返答を下まで読んでいる間も上に残す。いちばん新しい返答（終わったあとは最後の答え）だけを出し、それより前の返答と操作の履歴は「途中の経過」に新しい順でまとめる */
-function TurnView({ turn, busy, files, locked, onPreview, onReceive, onReceiveAll, onRevert, onReuse }: { turn: Turn; busy: boolean } & Results) {
+function TurnView({
+  turn,
+  busy,
+  detail,
+  onDetail,
+  files,
+  locked,
+  onPreview,
+  onReceive,
+  onReceiveAll,
+  onRevert,
+  onReuse,
+}: { turn: Turn; busy: boolean; detail: boolean; onDetail: () => void } & Results) {
   const latest = turn.replies.findLast((m) => m.who !== "step");
   const steps = turn.replies.filter((m) => m !== latest);
   const made = files.filter((f) => f.ok && f.status !== "元のまま" && turn.files?.includes(f.name));
@@ -859,9 +880,14 @@ function TurnView({ turn, busy, files, locked, onPreview, onReceive, onReceiveAl
           <div className={busy ? "grid items-start gap-x-6 gap-y-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]" : ""}>
             <details className="steps" open={busy}>
               <summary className="cursor-pointer py-1 text-sm text-neutral-600">途中の経過（{steps.length}件）</summary>
+              {steps.some((m) => m.command) && (
+                <button type="button" aria-pressed={detail} onClick={onDetail} className="detail mb-1 px-4 text-sm text-brand underline">
+                  {detail ? "コマンドを隠す" : "使ったコマンドも見る"}
+                </button>
+              )}
               <div className={`space-y-2 pt-1 ${busy ? "max-h-72 overflow-y-auto" : ""}`}>
                 {steps.length ? (
-                  steps.map((m, i) => (m.who === "step" ? <Step key={i} {...m} /> : <Bubble key={i} {...m} latest={false} />)).reverse()
+                  (detail ? steps : gather(steps)).map((m, i) => (m.who === "step" ? <Step key={i} {...m} detail={detail} /> : <Bubble key={i} {...m} latest={false} />)).reverse()
                 ) : (
                   <p className="px-4 text-sm text-neutral-600">AI が最初の操作を考えています</p>
                 )}
@@ -911,15 +937,27 @@ function working(turn: Turn, files: FileRow[]) {
   return file && { ...file, note: last ? "操作中" : "依頼のファイル" };
 }
 
+/** 続けて行った同じ種類の操作を、1行にまとめる。時間は最後のもの。コマンドのないもの（自動の計算）は、ファイル名を出すのでまとめない */
+function gather(steps: Message[]) {
+  const all: (Message & { times: number })[] = [];
+  for (const m of steps) {
+    const last = all.at(-1);
+    if (m.command && last?.command && last.text === m.text) all[all.length - 1] = { ...m, times: last.times + 1 };
+    else all.push({ ...m, times: 1 });
+  }
+  return all;
+}
+
 /** 操作の履歴の1行。左は、依頼してからの時間 */
-function Step({ text, at = 0, file, command }: Message) {
+function Step({ text, at = 0, file, command, times = 1, detail }: Message & { times?: number; detail: boolean }) {
   return (
     <div className="step flex gap-3 px-4 text-sm text-neutral-600">
       <span className="w-20 shrink-0 text-right tabular-nums">{duration(at)}</span>
       <div className="min-w-0 flex-1 break-words">
         {text}
+        {times > 1 && `（${times}回）`}
         {/* ファイル名はコマンドに含まれるので、コマンドがないとき（自動の計算など）だけ出す */}
-        {command ? <Command text={command} /> : file && <span className="ml-2 text-neutral-500">{file}</span>}
+        {command ? detail && <Command text={command} /> : file && <span className="ml-2 text-neutral-500">{file}</span>}
       </div>
     </div>
   );

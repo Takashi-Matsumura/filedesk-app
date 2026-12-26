@@ -23,6 +23,17 @@ c, t = turn(lambda: (xl("sum", "明細.xlsx", "書換.xlsx", "rows=部署", "val
 c, t = turn(lambda: (sheet("/tmp/a.xlsx", [["品", "数"], ["ペン", 9]]), xl("stack", "偽.xlsx", "/tmp/a.xlsx", "東京.xlsx"))); ok("AI が作ったファイルを元にしたら、照合済みにしない", c.get("偽.xlsx") == [], (c, t))
 c, t = turn(lambda: sheet("自作.xlsx", [["a"], ["=1+1"]])); ok("AI が自分で作ったものは、検算なし", c.get("自作.xlsx") == [] and t == "", (c, t))
 ok("前の依頼の印は残り、注意はくり返さない", c.get("計.xlsx") == ["sum"], c)
+from openpyxl.styles import Font, PatternFill
+def change(p, f): w = load_workbook(p); f(w[w.sheetnames[-1]], w); w.save(p)
+def paint(s, w): s["A2"].fill = PatternFill("solid", fgColor="FFFF00"); s["A2"].font = Font(bold=True); s.column_dimensions["A"].width = 30
+def fresh(n, f=None): return turn(lambda: (xl("sum", "明細.xlsx", n, "rows=部署", "value=金額"), f and change(n, f)))
+c, t = fresh("色1.xlsx", paint); ok("同じ依頼で色だけ変えても、検算済みのまま。注意も残る", c.get("色1.xlsx") == ["sum"] and "A3" in t, (c, t))
+fresh("色2.xlsx"); c, t = turn(lambda: change("色2.xlsx", paint)); ok("次の依頼で色だけ変えても、検算済みのまま。注意はくり返さない", c.get("色2.xlsx") == ["sum"] and t == "", (c, t))
+c, t = turn(lambda: change("色2.xlsx", lambda s, w: setattr(s["A3"], "fill", PatternFill("solid", fgColor="FF0000")))); ok("さらに色を変えても、検算済みのまま", c.get("色2.xlsx") == ["sum"], (c, t))
+def put(s, k, v): s[k] = v
+for i, (what, f) in enumerate((("数式を値にする", lambda s, w: put(s, "B2", 100)), ("表示の形を変える", lambda s, w: setattr(s["B2"], "number_format", "#,##0,")), ("元の表の値を変える", lambda s, w: put(w.worksheets[0], "B2", 7)), ("行を隠す", lambda s, w: setattr(s.row_dimensions[2], "hidden", True)), ("列を隠す", lambda s, w: setattr(s.column_dimensions["B"], "hidden", True)), ("文字を変える", lambda s, w: put(s, "A2", "総務部")))):
+    c, t = fresh(f"変{i}.xlsx", f); ok(f"{what}と、検算済みにしない", c.get(f"変{i}.xlsx") == [], (c, t))
+for q, n in (({"tool": "shell", "state": {"input": {"command": "ls -F /work"}}}, "ファイルの一覧の確認"), ({"tool": "shell", "state": {"input": {"command": "python3 /tmp/a.py"}}}, "作業用プログラムの実行"), ({"tool": "execute", "state": {"input": {"code": "import openpyxl"}}}, "作業用プログラムの実行"), ({"tool": "write", "state": {"input": {"path": "/tmp/a.py", "content": "x"}}}, "作業用プログラムの作成"), ({"tool": "write", "state": {"input": {"path": "/work/a.csv"}}}, "ファイルの作成"), ({"tool": "shell", "state": {"input": {"command": "cd /work && xl info a.xlsx"}, "status": "error"}}, "Excel の中身の確認（失敗）"), ({"tool": "shell"}, "処理の実行")): ok(f"操作の名前: {n}", D["did"](q) == n, D["did"](q))
 time.sleep(.01); edit("計.xlsx"); ok("依頼のあとで中身が変わったら、印を出さない", "計.xlsx" not in {x["name"] for x in D["files"]() if "checks" in x})
 open("/tmp/.xl-log", "a").write("壊れた行\n{}\n[1]\n"); c, t = turn(lambda: xl("sum", "明細.xlsx", "後.xlsx", "rows=部署", "value=金額")); ok("記録が壊れていても動く", c.get("後.xlsx") == ["sum"], (c, t))
 ok("渡されたままのファイルには、印を付けない", not any(n in c for n in ("明細.xlsx", "東京.xlsx", "大阪.xlsx")), c)
