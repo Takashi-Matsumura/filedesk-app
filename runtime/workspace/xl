@@ -480,11 +480,20 @@ def digest(p):
     try:
         with open(p, "rb") as f: return hashlib.sha256(f.read()).hexdigest()
     except OSError: return ""
+def cells(p):
+    """数字の見え方に関わる中身（値、数式、表示の形、隠した行と列、シートの並び、名前）の目印。色や罫線、列の幅は含めない"""
+    wb = book(p); o = [sorted((k, d.attr_text) for k, d in wb.defined_names.items())]
+    for ws in wb.worksheets:
+        o.append([ws.title, ws.sheet_state, sorted(k for k, d in ws.row_dimensions.items() if d.hidden), sorted((d.min or 0, d.max or 0) for d in ws.column_dimensions.values() if d.hidden), sorted(map(str, ws.merged_cells.ranges)), sorted((k, d.attr_text) for k, d in ws.defined_names.items())])
+        for r in ws.iter_rows():
+            for x in r:
+                if (v := x.value) is not None: o.append([x.coordinate, x.data_type, repr(float(v)) if isnum(v) and abs(v) < 1 << 53 else str(v) if not hasattr(v, "ref") else f"{v.ref} {getattr(v, 'text', '')}", x.number_format])
+    return hashlib.sha256(json.dumps(o, ensure_ascii=False).encode()).hexdigest()
 def log(kind, dst, src, notes=()):
     """何を元に何を作り、何を確かめたかを残す。窓口（desk.py）が、AI を通さずに利用者へ伝えるために読む。AI 向けの直し方と、内部の場所は省く"""
     say = [re.sub(r"/(?:work|tmp)/", "", "".join(x for x in re.split(r"(?<=。)|(?<=\n)", n) if "xl " not in x)).strip() for n in notes]
     try:
-        with open("/tmp/.xl-log", "a", encoding="utf-8") as f: f.write(json.dumps({"kind": kind, "name": os.path.basename(dst), "out": digest(dst), "in": src, "notes": [x[:400] for x in say if x][:20]}, ensure_ascii=False) + "\n")
+        with open("/tmp/.xl-log", "a", encoding="utf-8") as f: f.write(json.dumps({"kind": kind, "name": os.path.basename(dst), "out": digest(dst), "cells": "" if kind == "keep" else cells(dst), "in": src, "notes": [x[:400] for x in say if x][:20]}, ensure_ascii=False) + "\n")
     except OSError: pass
 def kept(src, dst, f, *a):
     """表の値を変えない操作（計算、復元、移動、ラベル、形式の変換）。中身が変わったら、つながりだけを残す"""
@@ -698,6 +707,7 @@ elif len(a) == 3 and a[0] == "restore": kept(a[2], a[2], restore, *a[1:])
 elif len(a) in (4, 5) and a[0] == "move": kept(a[1], a[1], move, *a[1:])
 elif len(a) >= 3 and a[0] == "label": kept(a[1], a[1], label, *a[1:])
 elif len(a) == 3 and a[0] == "convert": kept(a[1], a[2], soffice, os.path.splitext(a[2])[1].lstrip("."), a[1], a[2]); print("保存しました: " + a[2])
+elif len(a) == 2 and a[0] == "cells": print(cells(a[1]))   # 窓口（desk.py）が使う
 elif a and a[0] == "sum":
     f, o = split(a[1:], ("rows", "cols", "value", "sheet", "name"))
     if len(f) != 2 or "rows" not in o: usage("sum", "元のファイル、保存先、rows= を指定してください" + (f"（分からない指定: {'、'.join(f[2:])}）" if len(f) > 2 else ""))

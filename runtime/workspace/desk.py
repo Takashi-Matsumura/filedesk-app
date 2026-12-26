@@ -12,6 +12,10 @@ def did(q):
     """操作1回分の、履歴に出す名前"""
     st = q.get("state"); st = st if isinstance(st, dict) else {}; i = st.get("input"); c = i.get("command") if isinstance(i, dict) else None
     x = [XL[k] for k in dict.fromkeys(re.findall(r"(?:^|[;&|\n]\s*)xl\s+(\w+)", c)) if k in XL] if isinstance(c, str) else []
+    if not x and isinstance(i, dict):   # AI が自分で書いたプログラムは、利用者のファイルと区別する
+        if isinstance(c, str) and re.match(r"\s*(?:ls|find)\b[^\n]*$", c): x = ["ファイルの一覧の確認"]
+        elif isinstance(i.get("code"), str) or isinstance(c, str) and re.search(r"\bpython3?\b", c): x = ["作業用プログラムの実行"]
+        elif q.get("tool") in ("write", "edit") and re.search(r"\.(?:py|sh|js)$", str(i.get("path") or i.get("filePath") or "")): x = ["作業用プログラムの" + ("作成" if q["tool"] == "write" else "修正")]
     return ("、".join(x) or DID.get(q.get("tool"), "作業")) + ("（失敗）" if st.get("status") == "error" else "")
 def how(q):
     """操作1回分の、AI が実際に使ったコマンド。コマンドでない道具は、道具の名前と対象を書く"""
@@ -159,24 +163,32 @@ def records():
     o = []
     for l in b.decode(errors="replace").splitlines():
         try:
-            r = json.loads(l); g = {"kind": str(r["kind"]), "name": str(r["name"]), "out": str(r["out"]), "in": [str(x) for x in r["in"]], "notes": [str(x) for x in r["notes"]]}
+            r = json.loads(l); g = {"kind": str(r["kind"]), "name": str(r["name"]), "out": str(r["out"]), "cells": str(r.get("cells") or ""), "in": [str(x) for x in r["in"]], "notes": [str(x) for x in r["notes"]]}
             o.append(g)
         except (ValueError, KeyError, TypeError): pass
     return o
 def proof(before, n0):
-    """この依頼で作られた・変わった Excel を、xl の記録で元までたどる。利用者が渡したファイルから xl だけで作られていれば、確かめたことを残す。途中で AI が自分で書き換えていれば、空にする。xl が見つけた注意も返す"""
+    """この依頼で作られた・変わった Excel を、xl の記録で元までたどる。利用者が渡したファイルから xl だけで作られていれば、確かめたことを残す。途中で AI が自分で書き換えていれば、空にする。ただし、色など、数字に関わらないところだけの変更なら残す。xl が見つけた注意も返す"""
     R = records(); by = {r["out"]: r for r in R}; new = R[n0:]; notes = []; rv = revs(); given = set()
     for x in git("ls-tree", "-z", "--name-only", "HEAD").stdout.decode(errors="replace").split("\0"):
         if x and (c := git("show", f"HEAD:{x}")).returncode == 0: given.add(hashlib.sha256(c.stdout).hexdigest())
-    for n, h in marks().items():
-        if not n.lower().endswith((".xlsx", ".xlsm")) or before.get(n) == h: continue
-        todo = [h.hex()]; used = []; seen = set(); ok = True
+    def trace(h):
+        todo = [h]; used = []; seen = set(); ok = True
         while todo:
             x = todo.pop()
             if x in seen or x in given: continue
             seen.add(x); r = by.get(x)
             if r: used.append(r); todo += r["in"]
             else: ok = False
+        return ok, used
+    for n, h in marks().items():
+        if not n.lower().endswith((".xlsx", ".xlsm")) or before.get(n) == h: continue
+        ok, used = trace(h.hex())
+        if not ok and not run["stopped"] and any(r["cells"] for r in R):   # 確かめたものと、値も数式も表示の形も同じか
+            try: c = subprocess.run(["xl", "cells", f"{W}/{n}"], capture_output=True, text=True, timeout=60).stdout.strip()
+            except subprocess.SubprocessError: c = ""
+            for r in reversed(R):
+                if c and r["cells"] == c and (t := trace(r["out"]))[0]: ok, used = t; break
         CK[n] = (rv.get(n), [k for k in ("sum", "stack", "tidy") if ok and any(r["kind"] == k for r in used)])
         t = [m for r in new if any(r is u for u in used) for m in r["notes"]] or [m for r in [r for r in new if r["name"] == n and r["kind"] != "keep"][-1:] for m in r["notes"]]   # AI があとで書き換えていても、最後に見つけた注意は伝える
         if t: notes.append(f"「{n}」を作るときに、次のことが見つかりました:" + "".join("\n・" + m for m in dict.fromkeys(t))[:1500])
