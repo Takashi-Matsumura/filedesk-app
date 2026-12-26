@@ -18,7 +18,7 @@
       書き方をそろえる。種類は 電話、日付、数値、会社名、文字（全角と半角、余分な空白）。直したセルと、直せなかったセルを表示する
       例: xl tidy 名簿.xlsx 名簿.xlsx 電話番号=電話 会社名=会社名
 """
-import calendar, collections, contextlib, copy, datetime, io, math, os, posixpath, re, shutil, subprocess, sys, tempfile, unicodedata, zipfile
+import calendar, collections, contextlib, copy, datetime, io, math, os, posixpath, re, shlex, shutil, subprocess, sys, tempfile, unicodedata, zipfile
 import warnings; warnings.filterwarnings("ignore")
 from lxml import etree
 from openpyxl import Workbook, load_workbook
@@ -63,6 +63,15 @@ def info(p):
     if back: print("  openpyxl で保存した後に xl restore で戻すもの: " + "、".join(back))
     if lost: print("  openpyxl で失われ、戻せないもの: " + "、".join(lost))
     l = labels(p); print("  秘密度ラベル: " + ("、".join(l.values()) if l else "なし"))
+def guide(ps):
+    """info の最後に、よくある作業のコマンドを、そのファイルの名前で示す。AI は最初に info を使うので、ここで知らせると使われやすい"""
+    ps = [p if re.fullmatch(r"[\w./][\w./-]*", p) else shlex.quote(p) for p in ps if p.lower().endswith((".xlsx", ".xlsm"))]
+    if not ps: return
+    print("次の作業は、プログラムを書かずに、このコマンドで行う（計算、検算、グラフなどの復元まで済む。見出しは上の表のとおりに書く）")
+    print(f"  項目ごと、月ごとの集計: xl sum {ps[0]} 保存先.xlsx rows=見出し cols=月:日付の見出し value=金額の見出し name=シート名")
+    print(f"  表記の統一: xl tidy {ps[0]} 保存先.xlsx 見出し=電話（ほかに 日付、数値、会社名、文字）")
+    print(f"  同じ形の表の結合: xl stack 保存先.xlsx {' '.join(ps) if len(ps) > 1 else ps[0] + ' ほかのファイル…'} add=列の名前")
+    print("  同じファイルへの追加や上書きを頼まれたときは、sum と tidy の保存先に、元と同じ名前を書く")
 def same(a, b):
     """計算結果が同じか。計算ソフトによる小数の誤差は無視する"""
     if a in (None, "") and b in (None, ""): return True
@@ -664,7 +673,7 @@ def split(a, keys):
     o = {k: v for x in a for k, e, v in [x.partition("=")] if e and k in keys and v}; return [x for x in a if "=" not in x or x.partition("=")[0] not in keys], o
 def usage(c, m): die(f"{m}\n" + "".join(re.findall(rf"^  xl {c} .*\n(?:      .*\n)*", __doc__, re.M)).rstrip())
 a = sys.argv[1:]
-if len(a) >= 2 and a[0] == "info": [info(p) for p in a[1:]]
+if len(a) >= 2 and a[0] == "info": [info(p) for p in a[1:]]; guide(a[1:])
 elif len(a) in (2, 3) and a[0] == "calc": calc(*a[1:])
 elif len(a) == 3 and a[0] == "check": check(*a[1:])
 elif len(a) == 3 and a[0] == "restore": restore(*a[1:])
