@@ -888,8 +888,8 @@ function Step({ text, at = 0, file, command }: Message) {
       <span className="w-20 shrink-0 text-right tabular-nums">{duration(at)}</span>
       <div className="min-w-0 flex-1 break-words">
         {text}
-        {file && <span className="ml-2 text-neutral-500">{file}</span>}
-        {command && <Command text={command} />}
+        {/* ファイル名はコマンドに含まれるので、コマンドがないとき（自動の計算など）だけ出す */}
+        {command ? <Command text={command} /> : file && <span className="ml-2 text-neutral-500">{file}</span>}
       </div>
     </div>
   );
